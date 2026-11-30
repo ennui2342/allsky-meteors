@@ -2,22 +2,32 @@
 during the exposure?
 
 Orbits come from indi-allsky's own `tle_data` table (Celestrak groups it
-refreshes daily: ~10,800 satellites, including Starlink), or, where that is
-empty (a SyncAPI receiver doesn't fetch TLEs), straight from Celestrak's
-active group, cached for a day under the results directory. Every satellite is
-propagated at once with sgp4's vectorised SatrecArray over the exposure
-window; TEME -> Earth-fixed uses sidereal time only (no polar motion or
-nutation, ~0.05 deg), which is far inside the 1.5 deg match tolerance.
+refreshes every few hours: ~10,800 satellites, including Starlink), or, where
+that is empty (a SyncAPI receiver doesn't fetch TLEs), straight from
+Celestrak's active group as OMM CSV, cached for a day under the results
+directory. Every satellite is propagated at once with sgp4's vectorised
+SatrecArray over the exposure window; TEME -> Earth-fixed uses sidereal time
+only (no polar motion or nutation, ~0.05 deg).
+
+Celestrak's usage policy (celestrak.org/usage-policy.php) asks automated
+clients to fetch at most once per update and to stop on any non-200 answer
+until a person has looked. So any failed fetch writes `<cache>.blocked` with
+what came back, and nothing is fetched again until that file is deleted
+(a 500/503 is the exception: retried after RETRY_5XX_MIN). While blocked the
+scorer keeps using the cached orbits and logs an error on every run.
 """
 
+import gzip
 import logging
 import math
 import time
+import urllib.error
 import urllib.request
 from datetime import timedelta
 from pathlib import Path
 
 import numpy
+from sgp4 import omm
 from sgp4.api import Satrec, SatrecArray
 
 from . import astro, db
@@ -26,39 +36,87 @@ logger = logging.getLogger(__name__)
 
 EARTH_RADIUS_KM = 6378.137
 WGS84_F = 1 / 298.257223563
-MATCH_DEG = 1.5      # both streak ends within this of the satellite's path
+# both streak ends within this of the satellite's path: on 2026-11-29 every
+# streak that matched within 1.5 deg matched within 0.5 deg bar one, while with
+# the clock shifted 10 min (chance matches) 0 of 220 streaks came within 0.5
+# deg and 7 within 1.5 deg (tools/sat_accuracy.py)
+MATCH_DEG = 0.5
 OVERLAP_DEG = 3.0    # slack along the path (timestamp and download jitter)
-CELESTRAK_URL = 'https://celestrak.org/NORAD/elements/gp.php?GROUP=active&FORMAT=tle'
-CACHE_HOURS = 24     # Celestrak asks clients not to fetch the same data more often than it updates
-RETRY_HOURS = 3      # after a failed fetch
-# identify ourselves: Celestrak refuses generic library user agents (403)
+CELESTRAK_URL = 'https://celestrak.org/NORAD/elements/gp.php?GROUP=active&FORMAT=csv'
+CACHE_HOURS = 24     # Celestrak updates every 2 h; a day old is plenty for this
+RETRY_5XX_MIN = 60   # Celestrak: stop at least 15 min after a 500/503
+ATTEMPT_HOURS = 2    # never ask more often than Celestrak updates, whatever happened
 USER_AGENT = 'allsky-meteors/1.0 (+https://github.com/ennui2342/allsky-meteors)'
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """A moved URL is something to fix in the code, not to follow quietly."""
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+def _fetch():
+    """(status, body text) from Celestrak, without following redirects."""
+    req = urllib.request.Request(CELESTRAK_URL, headers={'User-Agent': USER_AGENT,
+                                                          'Accept-Encoding': 'gzip'})
+    opener = urllib.request.build_opener(_NoRedirect)
+    try:
+        with opener.open(req, timeout=60) as r:
+            body = r.read()
+            if r.headers.get('Content-Encoding') == 'gzip':
+                body = gzip.decompress(body)
+            return r.status, body.decode('utf-8', 'replace')
+    except urllib.error.HTTPError as e:
+        return e.code, e.read()[:2000].decode('utf-8', 'replace')
+
+
 def _celestrak(cache):
-    """(title, line1, line2) from Celestrak, via a file cached for a day."""
+    """Satrecs and names from Celestrak's OMM CSV, via a file cached for a day."""
     cache = Path(cache)
+    blocked = cache.with_suffix('.blocked')
     attempt = cache.with_suffix('.attempt')
     stale = not cache.exists() or time.time() - cache.stat().st_mtime > CACHE_HOURS * 3600
-    # one try per RETRY_HOURS: Celestrak blocks clients that keep re-fetching
-    # (it answers 403 within its update interval)
-    due = not attempt.exists() or time.time() - attempt.stat().st_mtime > RETRY_HOURS * 3600
-    if stale and due:
+    if blocked.exists():
+        first = blocked.read_text().splitlines()[0] if blocked.stat().st_size else ''
+        retry_5xx = (first.startswith('HTTP 5')
+                     and time.time() - blocked.stat().st_mtime > RETRY_5XX_MIN * 60)
+        if not retry_5xx:
+            if stale:
+                logger.error('Celestrak fetching stopped: %s (%s). Check it, then delete %s',
+                             first, 'using cached orbits' if cache.exists() else 'no orbits', blocked)
+            stale = False
+    if stale and attempt.exists() and time.time() - attempt.stat().st_mtime < ATTEMPT_HOURS * 3600:
+        stale = False
+    if stale:
         cache.parent.mkdir(parents=True, exist_ok=True)
         attempt.touch()
         try:
-            req = urllib.request.Request(CELESTRAK_URL, headers={'User-Agent': USER_AGENT})
-            with urllib.request.urlopen(req, timeout=60) as r:
-                text = r.read().decode('ascii', 'replace')
-            if text.count('\n1 ') > 100:
-                cache.write_text(text)
-        except OSError as e:
-            logger.warning('Celestrak fetch failed (%s); using the cached TLEs', e)
+            status, text = _fetch()
+        except OSError as e:          # network: no answer from Celestrak at all
+            logger.warning('Celestrak unreachable (%s); using cached orbits', e)
+            status, text = None, ''
+        if status == 200 and text.startswith('OBJECT_NAME') and text.count('\n') > 100:
+            cache.write_text(text)
+            blocked.unlink(missing_ok=True)
+        elif status is not None:
+            blocked.write_text(f'HTTP {status} at {time.strftime("%Y-%m-%d %H:%M:%S")}\n{text}')
+            then = (f'retrying after {RETRY_5XX_MIN} min' if 500 <= status < 600
+                    else f'fetching stopped until {blocked} is deleted')
+            logger.error('Celestrak answered HTTP %s; %s. Response: %s',
+                         status, then, ' '.join(text.split())[:300])
     if not cache.exists():
-        return []
-    lines = [ln.rstrip() for ln in cache.read_text().splitlines() if ln.strip()]
-    return [(lines[i], lines[i + 1], lines[i + 2]) for i in range(0, len(lines) - 2, 3)
-            if lines[i + 1].startswith('1 ') and lines[i + 2].startswith('2 ')]
+        return [], []
+    names, sats = [], []
+    with open(cache, newline='') as f:
+        for fields in omm.parse_csv(f):
+            sat = Satrec()
+            try:
+                omm.initialize(sat, fields)
+            except Exception:  # malformed row
+                continue
+            names.append(fields['OBJECT_NAME'].strip())
+            sats.append(sat)
+    return names, sats
 
 
 def load_tles(cache):
@@ -66,8 +124,6 @@ def load_tles(cache):
         rows = [(r['title'], r['line1'], r['line2']) for r in db.query('select title, line1, line2 from tle_data')]
     except Exception:  # no tle_data table
         rows = []
-    if not rows:
-        rows = _celestrak(cache)
     names, sats, seen = [], [], set()
     for title, l1, l2 in rows:
         num = l1[2:7]
@@ -79,6 +135,8 @@ def load_tles(cache):
         except Exception:  # malformed TLE
             continue
         names.append(title.strip())
+    if not rows:
+        names, sats = _celestrak(cache)
     logger.info('loaded %d satellites', len(names))
     return names, SatrecArray(sats)
 
@@ -95,6 +153,7 @@ def _observer_ecef(lat_deg, lon_deg, h_km):
 class SatelliteVeto:
     def __init__(self, tle_cache, lat, lon, elevation_m):
         self.names, self.array = load_tles(tle_cache)
+        self._last_window = self._last_tracks = None
         self.lat, self.lon = lat, lon
         self.obs = _observer_ecef(lat, lon, elevation_m / 1000.0)
         la, lo = math.radians(lat), math.radians(lon)
@@ -136,7 +195,9 @@ class SatelliteVeto:
         from v1 to v2 (ENU unit vectors), as (name, max offset deg), or None."""
         start = frame_end - timedelta(seconds=exposure_s + 2.0)
         end = frame_end + timedelta(seconds=0.5)
-        dirs, idx = self.tracks(start, end)
+        if self._last_window != (start, end):    # one propagation per frame, not per streak
+            self._last_window, self._last_tracks = (start, end), self.tracks(start, end)
+        dirs, idx = self._last_tracks
         if not len(idx):
             return None
         p0, p1 = dirs[:, 0, :], dirs[:, -1, :]

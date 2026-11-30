@@ -10,13 +10,14 @@ For each night frame, with the frames before and after it:
 1. **New light:** the frame minus the brighter of its neighbours (scaled to
    match), so stars, glow and anything steady cancel.
 2. **Streaks:** thresholded fragments merged along common lines.
-3. **Vetoes:**
+3. **Vetoes**, the first that applies:
+   - **satellite:** a catalogued satellite's predicted path during the
+     exposure runs along the streak (both ends within 0.5 deg);
    - **moving:** the streak continues into a neighbouring frame, or lines up
      with a streak in another frame within 40 s (satellites, aircraft);
    - **aircraft:** strobe beads, ripple, red/green lights, dashes, or a
      parallel companion streak;
    - **cloud:** the sky changing around the streak, or glow beside it;
-   - **satellite:** a TLE match.
 4. **Score:** what's left is scored 0-100 on taper, thinness, SNR and a
    shower radiant, with penalties for strobe ripple, side glow, breaks, width,
    Moon glare and the mask edge. The classes are `meteor` (>= 65), `possible`
@@ -50,9 +51,14 @@ schedule it every 10 minutes, one at a time. It reads:
 | `ALLSKY_METEORS_HOME` | a writable directory for results and the TLE cache |
 | `TZ` | the receiver's time zone: SyncAPI stores frame times in the receiver's local time |
 
-TLEs come from indi-allsky's `tle_data` table if it has any. Otherwise they
-come from Celestrak's active group, fetched at most once a day (and retried
-after 3 h on failure).
+Orbits come from indi-allsky's `tle_data` table if it has any. Otherwise they
+come from Celestrak's active group as OMM CSV (gzip), fetched at most once a
+day and never more than once per 2 h. Following Celestrak's
+[usage policy](https://celestrak.org/usage-policy.php), any answer other than
+200 (including a redirect) writes `$ALLSKY_METEORS_HOME/celestrak-active.blocked`
+with the response and stops fetching until a person deletes that file. The
+exception is a 500/503, which is retried after an hour. Meanwhile the scorer
+uses the cached orbits and logs an error on each run.
 
 **On the camera's Pi.** Use indi-allsky's own virtualenv, which has
 everything needed; config and TLEs come from its sqlite database:
@@ -71,6 +77,9 @@ These need numpy, opencv, scipy and, for GMN, `ai-edge-litert`.
   the NightSkyUCP dataset; it also extracts real meteor brightness profiles.
 - `tools/gmn_score.py`: the Global Meteor Network's RMS meteor/artefact CNN on
   crops written by `scorer mlcrops`.
+- `tools/sat_accuracy.py`: how closely a night's streaks fit predicted
+  satellite paths, at the true time and with the clock shifted (chance
+  matches). It is the basis for the 0.5 deg match tolerance.
 
 ## Data
 

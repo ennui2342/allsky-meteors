@@ -130,7 +130,7 @@ class Context:
     def sats(self):
         if self._sats is None:
             from .satellites import SatelliteVeto
-            self._sats = SatelliteVeto(HOME / 'tle-active.txt', self.lat, self.lon, self.elev)
+            self._sats = SatelliteVeto(HOME / 'celestrak-active.csv', self.lat, self.lon, self.elev)
         return self._sats
 
     def load(self, row):
@@ -398,16 +398,20 @@ def analyse(ctx, row, prev_row, next_row, use_sats=True, frame=None):
         f['shower'] = sh['code'] if sh else None
         f['shower_off_deg'] = sh['off_deg'] if sh else None
 
-        reason, f['cont'] = continuation(ctx, s, mask, nb_diffs)
-        cls = 'moving' if reason else None
+        # a named satellite first: it is the most specific explanation (and
+        # labels what the continuation test would only call moving)
+        cls = reason = None
+        if use_sats:
+            m = ctx.sats.match(v1, v2, when, float(row['exposure']))
+            if m:
+                cls, reason = 'satellite', f'{m[0]} (off {m[1]} deg)'
+        cont_reason, f['cont'] = continuation(ctx, s, mask, nb_diffs)
+        if not cls and cont_reason:
+            cls, reason = 'moving', cont_reason
         if not cls and i in plane_pairs:
             cls, reason = 'aircraft', 'parallel companion streak (navigation lights)'
         if not cls:
             cls, reason = shape_veto(f)
-        if not cls and use_sats:
-            m = ctx.sats.match(v1, v2, when, float(row['exposure']))
-            if m:
-                cls, reason = 'satellite', f'{m[0]} (off {m[1]} deg)'
         conf, spect = score(f)
         if cls:
             conf = 0
