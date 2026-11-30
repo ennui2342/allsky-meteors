@@ -92,7 +92,9 @@ def indi_config():
 
 def open_db():
     HOME.mkdir(parents=True, exist_ok=True)
-    con = sqlite3.connect(HOME / 'meteors.sqlite')
+    # a manual `night --force` and the scheduled `run` can overlap: wait for
+    # the other's write rather than fail with "database is locked"
+    con = sqlite3.connect(HOME / 'meteors.sqlite', timeout=300)
     con.executescript('''
         create table if not exists processed (
             image_id integer primary key, night text, frame_time text, status text,
@@ -516,8 +518,7 @@ def process(ctx, db, rows, verbose=False):
             if verbose or d['cls'] in ('meteor', 'possible'):
                 logger.info('%s %s conf %d spectacle %d %s %s', row['createDate'][:19], d['cls'], d['conf'],
                             d['spectacle'], d['reason'], json.dumps(d['features']))
-        if i % 200 == 0:
-            db.commit()
+        db.commit()     # per frame, so the write lock is never held for long
     db.commit()
     return counts
 
@@ -563,8 +564,7 @@ def _process_window(ctx, db, rows, start, verbose):
             if verbose or d['cls'] in ('meteor', 'possible'):
                 logger.info('%s %s conf %d spectacle %d %s %s', row['createDate'][:19], d['cls'], d['conf'],
                             d['spectacle'], d['reason'], json.dumps(d['features']))
-        if i % 200 == 0:
-            db.commit()
+        db.commit()     # per frame, so the write lock is never held for long
     db.commit()
     return counts
 

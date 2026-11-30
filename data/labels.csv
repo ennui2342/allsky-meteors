@@ -16,5 +16,5 @@ frame_time,x1,y1,x2,y2,label,note
 2026-11-22T20:27:02+00:00,682,444,597,438,not_good,cloud glow
 2026-11-22T20:39:03+00:00,936,167,913,157,not_good,by the trees
 2026-11-23T05:39:31+00:00,758,62,734,59,not_good,glare
-2026-11-23T05:54:41+00:00,811,170,814,199,good,user 2026-11-23 spotted it; was vetoed as strobe ripple (one terminal flare on a short trail). A fainter parallel streak just right of it (~x 824) was not detected (too short)
+2026-11-23T05:54:41+00:00,811,170,814,199,not_good,satellites, not a meteor: the Yaogan-40 03 formation (03A/03B along this streak at 0.48 deg, 03C along the fainter parallel streak at x ~826-832; TLEs of 2026-11-30); user spotted it 2026-11-23 and it had been labelled good
 2026-11-29T21:13:33+00:00,1015,375,829,238,not_good,user 2026-11-30: aircraft (red and green lights); its trail meets the trails in the frames before and after end to end
