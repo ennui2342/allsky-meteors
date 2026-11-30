@@ -176,6 +176,34 @@ def _runs(mask1d):
     return int((numpy.diff(m) == 1).sum())
 
 
+COLOUR_FLIP_LEVEL = 0.08    # red-green balance away from the trail's own median
+COLOUR_FLIP_RUN = 3         # samples a red or green stretch must last
+
+
+def _colour_flips(col):
+    """How many times the trail swaps between red-dominant and green-dominant
+    stretches. An aircraft's red beacon and green nav light alternate along
+    its trail; a meteor changes colour once and smoothly, if at all. Each
+    stretch must last COLOUR_FLIP_RUN samples, so Bayer fringes on a thin
+    line (a pixel or two) don't count. col: N x 3 BGR new light along the
+    trail, in order."""
+    if len(col) < 3 * COLOUR_FLIP_RUN:
+        return 0
+    s = col.sum(axis=1) + 1e-3
+    rg = (col[:, 2] - col[:, 1]) / s
+    rg = numpy.convolve(rg - numpy.median(rg), numpy.ones(3) / 3, mode='same')
+    state = numpy.where(rg > COLOUR_FLIP_LEVEL, 1, numpy.where(rg < -COLOUR_FLIP_LEVEL, -1, 0))
+    runs, prev, length = [], 0, 0
+    for v in list(state) + [0]:
+        if v == prev:
+            length += 1
+            continue
+        if prev and length >= COLOUR_FLIP_RUN:
+            runs.append(prev)
+        prev, length = v, 1
+    return sum(1 for a, b in zip(runs, runs[1:]) if a != b)
+
+
 def measure(d, img_cur, img_ref, streak, sigma):
     """Shape and brightness features of one streak."""
     p1, p2 = streak['p1'], streak['p2']
@@ -275,6 +303,7 @@ def measure(d, img_cur, img_ref, streak, sigma):
         colour_var = float(rg[bright].std()) if bright.sum() >= 3 else 0.0
     else:
         colour_var = 0.0
+    colour_flips = _colour_flips(col)
     # width: FWHM of the across-track profile at the brightest point
     ip = int(numpy.argmax(smooth))
     cross = across[:, max(ip - 2, 0):ip + 3].mean(axis=1)
@@ -296,6 +325,7 @@ def measure(d, img_cur, img_ref, streak, sigma):
         'flux': round(flux, 0),
         'colour_bgr': [round(float(v) / tot, 2) for v in bgr],
         'colour_var': round(colour_var, 3),
+        'colour_flips': colour_flips,
         'beads': beads,
         'bead_density': round(beads / max(n, 1) * 100.0, 1),   # peaks per 100 px
         'bead_ac': round(bead_ac, 2),

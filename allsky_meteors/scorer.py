@@ -47,6 +47,11 @@ CONT_FRACTION = 0.4          # of the 6 deg beyond an end lit in a neighbour = m
 BEADS_MIN = 5                # aircraft: this many strobe peaks...
 BEAD_DENSITY_MIN = 3.0       # ...at least this many per 100 px
 COLOUR_VAR_MIN = 0.15        # aircraft: red/green alternation along the trail
+# aircraft: red beacon and green nav light alternating along the trail. Set
+# 2026-11-30 from nights before the white-balance change: good meteors 0-2
+# flips, satellites <= 3, an aircraft that got through as a meteor 13. Recheck
+# after the change (tm 3ddcb235).
+COLOUR_FLIPS_MIN = 5
 RIPPLE_REL_MIN = 0.25        # aircraft: strobe beads (profile swing / level)...
 RIPPLE_MIN = 1.5             # ...and in noise units, so faint noisy trails don't count
 RIPPLE_BEADS_MIN = 3         # ...and repeated peaks: one flare on a short meteor isn't a strobe
@@ -55,15 +60,16 @@ LOCAL_ACTIVITY_MAX = 0.1     # cloud: share of the sky around the streak that ch
                              # (2026-11-21 moonlit wisps 0.16-0.91; meteor 0.005)
 TWILIGHT_SUN_ALT = -12.0     # sun higher than this: sky too bright to show off a meteor
 EDGE_PX = 20                 # streak this close to the mask edge (trees, house, rim)
-TRACK_WINDOW_S = 40          # streaks in other frames this close in time...
-TRACK_ANGLE_DEG = 15         # ...at about the same direction (fisheye curvature)...
-TRACK_PERP_PX = 10           # ...and on the same line...
-TRACK_NEAR_PX = 300          # ...and not far along it are one moving object
-# ...or an end touching an end of a streak in another frame, roughly in line:
-# an aircraft that turns between frames leaves the great circle the
-# continuation test samples, but its trails still meet end to end
-# (2026-11-29 21:13:33, ends 7 px apart, directions 16 deg apart)
-TRACK_TOUCH_PX = 15
+# track linking, in sky coordinates (great circles from the lens model, so
+# fisheye curvature doesn't matter): a meteor or possible is one moving
+# object with a streak in another frame within TRACK_WINDOW_S if...
+TRACK_WINDOW_S = 40
+TRACK_PERP_DEG = 1.0         # ...both its ends lie this close to our great circle...
+TRACK_NEAR_DEG = 45.0        # ...not too far along it...
+# ...or an end of one touches an end of the other, the two paths roughly in
+# line: an aircraft that turns between frames leaves its great circle but its
+# trails still meet end to end (2026-11-29 21:13:33, ends 7 px apart)
+TRACK_TOUCH_DEG = 2.5
 TRACK_TOUCH_ANGLE_DEG = 30
 EVEN_TAPER = 0.5             # meteor class needs this much fade...
 EVEN_FLAT_CV = 0.25          # ...or this much brightness variation
@@ -290,6 +296,8 @@ def shape_veto(f):
         return 'aircraft', f'beaded trail ({f["beads"]} strobe peaks)'
     if f['colour_var'] >= COLOUR_VAR_MIN and f['beads'] >= 3:
         return 'aircraft', f'red/green lights (colour variation {f["colour_var"]})'
+    if f.get('colour_flips', 0) >= COLOUR_FLIPS_MIN:
+        return 'aircraft', f'red/green lights alternating ({f["colour_flips"]} swaps)'
     if f['ripple_rel'] >= RIPPLE_REL_MIN and f['ripple'] >= RIPPLE_MIN and f['beads'] >= RIPPLE_BEADS_MIN:
         return 'aircraft', f'strobe ripple ({f["ripple_rel"]})'
     if f['local_activity'] >= LOCAL_ACTIVITY_MAX:
@@ -309,7 +317,7 @@ def edge_px(ctx, s, n=9):
     return round(float(ctx.edge_dist[ys, xs].min()), 1)
 
 
-def link_tracks(db, night):
+def link_tracks(db, night, lens):
     """A meteor or possible that lines up with a streak in another frame
     within TRACK_WINDOW_S is one object moving across frames (a satellite or
     aircraft whose exposures leave gaps too long for the continuation test,
@@ -317,25 +325,31 @@ def link_tracks(db, night):
     rows = db.execute('select id, image_id, frame_time, x1, y1, x2, y2, cls from detections where night = ?'
                       ' order by frame_time', (night,)).fetchall()
     t = [datetime.fromisoformat(r[2]).timestamp() for r in rows]
-    cos_tol = math.cos(math.radians(TRACK_ANGLE_DEG))
-    cos_touch = math.cos(math.radians(TRACK_TOUCH_ANGLE_DEG))
+    ends = [(lens.to_vec(r[3], r[4]), lens.to_vec(r[5], r[6])) for r in rows]
+    normals = []
+    for a, b in ends:
+        nv = numpy.cross(a, b)
+        nn = float(numpy.linalg.norm(nv))
+        normals.append(nv / nn if nn > 1e-6 else None)
+
+    def deg(u, v):
+        return math.degrees(float(angle_between(u, v)))
+
     n = 0
     for i, r in enumerate(rows):
-        if r[7] not in ('meteor', 'possible'):
+        if r[7] not in ('meteor', 'possible') or normals[i] is None:
             continue
-        a, b = numpy.array(r[3:5]), numpy.array(r[5:7])
-        u = (b - a) / max(float(numpy.linalg.norm(b - a)), 1e-6)
         for j, o in enumerate(rows):
             if o[1] == r[1] or abs(t[j] - t[i]) > TRACK_WINDOW_S:
                 continue
-            oa, ob = numpy.array(o[3:5]), numpy.array(o[5:7])
-            ou = (ob - oa) / max(float(numpy.linalg.norm(ob - oa)), 1e-6)
-            align = abs(float(u @ ou))
-            if align < cos_touch:
-                continue
-            perp = max(abs(float((p - a) @ numpy.array([-u[1], u[0]]))) for p in (oa, ob))
-            near = min(float(numpy.linalg.norm(p - q)) for p in (oa, ob) for q in (a, b))
-            if (align >= cos_tol and perp <= TRACK_PERP_PX and near <= TRACK_NEAR_PX) or near <= TRACK_TOUCH_PX:
+            near = min(deg(p, q) for p in ends[j] for q in ends[i])
+            perp = max(abs(math.degrees(math.asin(min(1.0, abs(float(normals[i] @ p)))))) for p in ends[j])
+            on_track = perp <= TRACK_PERP_DEG and near <= TRACK_NEAR_DEG
+            touching = False
+            if near <= TRACK_TOUCH_DEG and normals[j] is not None:
+                between = math.degrees(math.acos(min(1.0, abs(float(normals[i] @ normals[j])))))
+                touching = between <= TRACK_TOUCH_ANGLE_DEG
+            if on_track or touching:
                 db.execute("update detections set cls = 'moving', conf = 0, reason = ? where id = ?",
                            (f'on one track with #{o[0]} ({o[2][11:19]})', r[0]))
                 n += 1
@@ -530,7 +544,7 @@ def cmd_run(args):
         return
     counts = _process_window(ctx, db, rows, start, args.verbose)
     for night in sorted({r['dayDate'] for r in rows[start:-1]}):
-        link_tracks(db, night)
+        link_tracks(db, night, ctx.lens)
     logger.info('run: %d frames, %s', len(rows) - 1 - start, counts)
 
 
@@ -568,7 +582,7 @@ def cmd_night(args):
     t0 = time.monotonic()
     counts = process(ctx, db, rows, verbose=args.verbose)
     logger.info('night %s: %d frames in %.0f s: %s', args.night, len(rows), time.monotonic() - t0, counts)
-    logger.info('night %s: %d on a track across frames', args.night, link_tracks(db, args.night))
+    logger.info('night %s: %d on a track across frames', args.night, link_tracks(db, args.night, ctx.lens))
     cmd_report(argparse.Namespace(night=args.night, top=args.top))
 
 
