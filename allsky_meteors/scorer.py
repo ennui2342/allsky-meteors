@@ -59,6 +59,12 @@ TRACK_WINDOW_S = 40          # streaks in other frames this close in time...
 TRACK_ANGLE_DEG = 15         # ...at about the same direction (fisheye curvature)...
 TRACK_PERP_PX = 10           # ...and on the same line...
 TRACK_NEAR_PX = 300          # ...and not far along it are one moving object
+# ...or an end touching an end of a streak in another frame, roughly in line:
+# an aircraft that turns between frames leaves the great circle the
+# continuation test samples, but its trails still meet end to end
+# (2026-11-29 21:13:33, ends 7 px apart, directions 16 deg apart)
+TRACK_TOUCH_PX = 15
+TRACK_TOUCH_ANGLE_DEG = 30
 EVEN_TAPER = 0.5             # meteor class needs this much fade...
 EVEN_FLAT_CV = 0.25          # ...or this much brightness variation
 METEOR_CONF = 65
@@ -312,6 +318,7 @@ def link_tracks(db, night):
                       ' order by frame_time', (night,)).fetchall()
     t = [datetime.fromisoformat(r[2]).timestamp() for r in rows]
     cos_tol = math.cos(math.radians(TRACK_ANGLE_DEG))
+    cos_touch = math.cos(math.radians(TRACK_TOUCH_ANGLE_DEG))
     n = 0
     for i, r in enumerate(rows):
         if r[7] not in ('meteor', 'possible'):
@@ -323,11 +330,12 @@ def link_tracks(db, night):
                 continue
             oa, ob = numpy.array(o[3:5]), numpy.array(o[5:7])
             ou = (ob - oa) / max(float(numpy.linalg.norm(ob - oa)), 1e-6)
-            if abs(float(u @ ou)) < cos_tol:
+            align = abs(float(u @ ou))
+            if align < cos_touch:
                 continue
             perp = max(abs(float((p - a) @ numpy.array([-u[1], u[0]]))) for p in (oa, ob))
             near = min(float(numpy.linalg.norm(p - q)) for p in (oa, ob) for q in (a, b))
-            if perp <= TRACK_PERP_PX and near <= TRACK_NEAR_PX:
+            if (align >= cos_tol and perp <= TRACK_PERP_PX and near <= TRACK_NEAR_PX) or near <= TRACK_TOUCH_PX:
                 db.execute("update detections set cls = 'moving', conf = 0, reason = ? where id = ?",
                            (f'on one track with #{o[0]} ({o[2][11:19]})', r[0]))
                 n += 1
