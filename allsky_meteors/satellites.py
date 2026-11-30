@@ -9,12 +9,12 @@ directory. Every satellite is propagated at once with sgp4's vectorised
 SatrecArray over the exposure window; TEME -> Earth-fixed uses sidereal time
 only (no polar motion or nutation, ~0.05 deg).
 
-Celestrak's usage policy (celestrak.org/usage-policy.php) asks automated
-clients to fetch at most once per update and to stop on any non-200 answer
-until a person has looked. So any failed fetch writes `<cache>.blocked` with
-what came back, and nothing is fetched again until that file is deleted
-(a 500/503 is the exception: retried after RETRY_5XX_MIN). While blocked the
-scorer keeps using the cached orbits and logs an error on every run.
+Fetching follows Celestrak's usage policy (celestrak.org/usage-policy.php):
+at most one request per RETRY_HOURS whatever happens, gzip, no quiet redirect
+following. A failed fetch is logged as a warning and simply waits for the next
+window; the scorer carries on with the cached orbits. Only when there has been
+no successful download for STALE_ALERT_HOURS does it log an error,
+CELESTRAK_STALE, on every run, for the cluster's Loki rules to alert on.
 """
 
 import gzip
@@ -44,8 +44,8 @@ MATCH_DEG = 0.5
 OVERLAP_DEG = 3.0    # slack along the path (timestamp and download jitter)
 CELESTRAK_URL = 'https://celestrak.org/NORAD/elements/gp.php?GROUP=active&FORMAT=csv'
 CACHE_HOURS = 24     # Celestrak updates every 2 h; a day old is plenty for this
-RETRY_5XX_MIN = 60   # Celestrak: stop at least 15 min after a 500/503
-ATTEMPT_HOURS = 2    # never ask more often than Celestrak updates, whatever happened
+RETRY_HOURS = 3      # at most one request per window, whatever happened last time
+STALE_ALERT_HOURS = 48   # no good download for this long: a day of failed retries
 USER_AGENT = 'allsky-meteors/1.0 (+https://github.com/ennui2342/allsky-meteors)'
 
 
@@ -73,37 +73,36 @@ def _fetch():
 def _celestrak(cache):
     """Satrecs and names from Celestrak's OMM CSV, via a file cached for a day."""
     cache = Path(cache)
-    blocked = cache.with_suffix('.blocked')
-    attempt = cache.with_suffix('.attempt')
-    stale = not cache.exists() or time.time() - cache.stat().st_mtime > CACHE_HOURS * 3600
-    if blocked.exists():
-        first = blocked.read_text().splitlines()[0] if blocked.stat().st_size else ''
-        retry_5xx = (first.startswith('HTTP 5')
-                     and time.time() - blocked.stat().st_mtime > RETRY_5XX_MIN * 60)
-        if not retry_5xx:
-            if stale:
-                logger.error('Celestrak fetching stopped: %s (%s). Check it, then delete %s',
-                             first, 'using cached orbits' if cache.exists() else 'no orbits', blocked)
-            stale = False
-    if stale and attempt.exists() and time.time() - attempt.stat().st_mtime < ATTEMPT_HOURS * 3600:
-        stale = False
-    if stale:
+    attempt = cache.with_suffix('.attempt')    # mtime: last request
+    failing = cache.with_suffix('.failing')    # first failure since the last success (epoch), last error
+    now = time.time()
+    stale = not cache.exists() or now - cache.stat().st_mtime > CACHE_HOURS * 3600
+    due = not attempt.exists() or now - attempt.stat().st_mtime > RETRY_HOURS * 3600
+    if stale and due:
         cache.parent.mkdir(parents=True, exist_ok=True)
         attempt.touch()
         try:
             status, text = _fetch()
-        except OSError as e:          # network: no answer from Celestrak at all
-            logger.warning('Celestrak unreachable (%s); using cached orbits', e)
-            status, text = None, ''
+        except OSError as e:          # no answer at all (network, DNS, timeout)
+            status, text = None, str(e)
         if status == 200 and text.startswith('OBJECT_NAME') and text.count('\n') > 100:
             cache.write_text(text)
-            blocked.unlink(missing_ok=True)
-        elif status is not None:
-            blocked.write_text(f'HTTP {status} at {time.strftime("%Y-%m-%d %H:%M:%S")}\n{text}')
-            then = (f'retrying after {RETRY_5XX_MIN} min' if 500 <= status < 600
-                    else f'fetching stopped until {blocked} is deleted')
-            logger.error('Celestrak answered HTTP %s; %s. Response: %s',
-                         status, then, ' '.join(text.split())[:300])
+            failing.unlink(missing_ok=True)
+        else:
+            what = f'HTTP {status}' if status else 'no answer'
+            first = failing.read_text().split('\n')[0] if failing.exists() else f'{now:.0f}'
+            failing.write_text(f'{first}\n{what}: {" ".join(text.split())[:300]}\n')
+            logger.warning('Celestrak fetch failed (%s: %s); next try in %d h, using cached orbits',
+                           what, ' '.join(text.split())[:300], RETRY_HOURS)
+    # time since the last good download, or since the first failure if there never was one
+    lines = failing.read_text().split('\n') if failing.exists() else []
+    last_ok = cache.stat().st_mtime if cache.exists() else float(lines[0]) if lines else now
+    # with no cache at all, a day of failures is already a day without the veto
+    if now - last_ok > (STALE_ALERT_HOURS if cache.exists() else STALE_ALERT_HOURS - CACHE_HOURS) * 3600:
+        last = lines[1] if len(lines) > 1 else 'no failure recorded'
+        logger.error('CELESTRAK_STALE: no successful Celestrak download for %d h (last attempt: %s); '
+                     'satellite veto using %s', (now - last_ok) / 3600, last,
+                     'orbits that old' if cache.exists() else 'no orbits')
     if not cache.exists():
         return [], []
     names, sats = [], []

@@ -52,13 +52,13 @@ schedule it every 10 minutes, one at a time. It reads:
 | `TZ` | the receiver's time zone: SyncAPI stores frame times in the receiver's local time |
 
 Orbits come from indi-allsky's `tle_data` table if it has any. Otherwise they
-come from Celestrak's active group as OMM CSV (gzip), fetched at most once a
-day and never more than once per 2 h. Following Celestrak's
-[usage policy](https://celestrak.org/usage-policy.php), any answer other than
-200 (including a redirect) writes `$ALLSKY_METEORS_HOME/celestrak-active.blocked`
-with the response and stops fetching until a person deletes that file. The
-exception is a 500/503, which is retried after an hour. Meanwhile the scorer
-uses the cached orbits and logs an error on each run.
+come from Celestrak's active group as OMM CSV (gzip), refreshed once a day, with
+at most one request per 3 h whatever happens and no redirect following
+([usage policy](https://celestrak.org/usage-policy.php)). A failed download
+logs a warning and waits for the next window; the scorer keeps the cached
+orbits. After a day of failures (no good download for 48 h, or 24 h with no
+cache at all) every run logs an error starting `CELESTRAK_STALE:`, for log
+alerting to pick up. Recovery needs no action.
 
 **On the camera's Pi.** Use indi-allsky's own virtualenv, which has
 everything needed; config and TLEs come from its sqlite database:
