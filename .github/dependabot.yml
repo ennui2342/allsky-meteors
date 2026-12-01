@@ -1,0 +1,60 @@
+# Dependabot: keeps this repo's dependencies current (see ~/projects/k8s/SECURITY.md,
+# "Who updates what": this file owns the libraries and base image inside the image).
+# - Version updates open on Tuesdays at 11:00 UK, in daytime hours, because merging one
+#   builds and deploys a new image (~/projects/k8s/SCHEDULE.md).
+# - A 7-day cooldown (14 for majors): a release has to have been out a week, so a broken or
+#   malicious one is usually caught and yanked first. Security updates skip the cooldown.
+# - Patch and minor updates come as one grouped PR each per ecosystem; majors one at a time.
+version: 2
+updates:
+
+- package-ecosystem: pip
+  directory: "/"
+  schedule:
+    interval: weekly
+    day: tuesday
+    time: "11:00"
+    timezone: Europe/London
+  cooldown:
+    default-days: 7
+    semver-major-days: 14
+  open-pull-requests-limit: 5
+  groups:
+    python-patch:
+      update-types: [patch]
+    python-minor:
+      update-types: [minor]
+
+- package-ecosystem: docker
+  directory: "/"
+  schedule:
+    interval: weekly
+    day: tuesday
+    time: "11:00"
+    timezone: Europe/London
+  cooldown:
+    default-days: 7
+    semver-major-days: 14
+  open-pull-requests-limit: 5
+  groups:
+    docker-patch:
+      update-types: [patch]
+    docker-minor:
+      update-types: [minor]
+
+- package-ecosystem: github-actions
+  directory: "/"
+  schedule:
+    interval: weekly
+    day: tuesday
+    time: "11:00"
+    timezone: Europe/London
+  cooldown:
+    default-days: 7
+    semver-major-days: 14
+  open-pull-requests-limit: 5
+  groups:
+    actions-patch:
+      update-types: [patch]
+    actions-minor:
+      update-types: [minor]
