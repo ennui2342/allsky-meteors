@@ -59,10 +59,16 @@ jobs:
     needs: [build]
     if: always()
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
     steps:
       - name: Notify Discord
         env:
           DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
           TAG: ${{ needs.build.outputs.tag }}
           BRANCH: ${{ github.ref_name }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
@@ -72,11 +78,35 @@ jobs:
             echo "DISCORD_WEBHOOK not set — skipping notification"
             exit 0
           fi
+          # What this deploy is: who it came from and what it's about, from the
+          # deployed commit and its PR. Unattended agent runs mark commits with an
+          # 'Agent-Run:' trailer, and any commit or PR can carry a one-line
+          # 'Deploy-Note:' (global Claude Code instructions). Best effort: if the
+          # lookups fail, the notice is sent without it.
+          ABOUT=""
+          if [ -n "$GH_TOKEN" ] && [ -n "$SHA" ]; then
+            MSG=$(gh api "repos/$REPO/commits/$SHA" --jq .commit.message 2>/dev/null || true)
+            PR=$(gh api "repos/$REPO/commits/$SHA/pulls" --jq '.[0] // empty | {n: .number, t: .title, u: .user.login, b: (.body // "")}' 2>/dev/null || true)
+            NUM=$(printf '%s' "$PR" | jq -r '.n // empty' 2>/dev/null)
+            TITLE=$(printf '%s' "$PR" | jq -r '.t // empty' 2>/dev/null)
+            PRUSER=$(printf '%s' "$PR" | jq -r '.u // empty' 2>/dev/null)
+            BODY=$(printf '%s' "$PR" | jq -r '.b // empty' 2>/dev/null)
+            if [ -n "$TITLE" ]; then HEADLINE="$TITLE (#$NUM)"; else HEADLINE=$(printf '%s\n' "$MSG" | head -1); fi
+            HEADLINE=$(printf '%s' "$HEADLINE" | cut -c1-150)
+            ALL=$(printf '%s\n%s\n' "$MSG" "$BODY")
+            if [ "$PRUSER" = "dependabot[bot]" ]; then WHO="🤖 Dependabot"
+            elif printf '%s\n' "$ALL" | grep -qi '^Agent-Run:'; then WHO="🛠️ Agent (unattended)"
+            elif printf '%s\n' "$ALL" | grep -qi '^Co-Authored-By: Claude'; then WHO="💬 You + Claude"
+            else WHO="👤 You"; fi
+            NOTE=$(printf '%s\n' "$ALL" | grep -i -m1 '^Deploy-Note:' | sed 's/^[^:]*:[[:space:]]*//' | cut -c1-200)
+            ABOUT="$WHO: $HEADLINE"
+            if [ -n "$NOTE" ]; then ABOUT=$(printf '%s\n📝 %s' "$ABOUT" "$NOTE"); fi
+          fi
           if [ "$FAILED" = "true" ]; then
             payload=$(jq -n --arg url "$RUN_URL" --arg br "$BRANCH" \
               '{embeds:[{title:"❌ allsky-meteors build failed",description:("Push to `\($br)` failed — no deployment. [View logs](\($url))"),color:15158332,footer:{text:"github.com/ennui2342/allsky-meteors"}}]}')
           else
-            payload=$(jq -n --arg tag "$TAG" \
-              '{embeds:[{title:"✅ allsky-meteors deployed",description:"Image tag `\($tag)` pushed — Flux will reconcile shortly.",color:3066993,footer:{text:"github.com/ennui2342/allsky-meteors"}}]}')
+            payload=$(jq -n --arg tag "$TAG" --arg about "$ABOUT" \
+              '{embeds:[{title:"✅ allsky-meteors deployed",description:((if $about != "" then $about + "\n" else "" end) + "Image tag `\($tag)` pushed — Flux will reconcile shortly."),color:3066993,footer:{text:"github.com/ennui2342/allsky-meteors"}}]}')
           fi
           curl -sf -X POST "$DISCORD_WEBHOOK" -H "Content-Type: application/json" -d "$payload"
