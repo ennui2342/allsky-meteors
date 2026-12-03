@@ -12,7 +12,7 @@ For each night frame, with the frames before and after it:
 2. **Streaks:** thresholded fragments merged along common lines.
 3. **Vetoes**, the first that applies:
    - **satellite:** a catalogued satellite's predicted path during the
-     exposure runs along the streak (both ends within 0.5 deg);
+     exposure runs along the streak (both ends within 0.75 deg);
    - **moving:** the streak continues into a neighbouring frame, or lines up
      with a streak in another frame within 40 s (satellites, aircraft);
    - **aircraft:** strobe beads, ripple, red/green lights, dashes, or a
@@ -79,7 +79,7 @@ These need numpy, opencv, scipy and, for GMN, `ai-edge-litert`.
   crops written by `scorer mlcrops`.
 - `tools/sat_accuracy.py`: how closely a night's streaks fit predicted
   satellite paths, at the true time and with the clock shifted (chance
-  matches). It is the basis for the 0.5 deg match tolerance.
+  matches). It is the basis for the 0.75 deg match tolerance.
 
 ## Data
 
