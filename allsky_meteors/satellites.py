@@ -39,8 +39,13 @@ WGS84_F = 1 / 298.257223563
 # both streak ends within this of the satellite's path: on 2026-11-29 every
 # streak that matched within 1.5 deg matched within 0.5 deg bar one, while with
 # the clock shifted 10 min (chance matches) 0 of 220 streaks came within 0.5
-# deg and 7 within 1.5 deg (tools/sat_accuracy.py)
-MATCH_DEG = 0.5
+# deg and 7 within 1.5 deg (tools/sat_accuracy.py). But 0.5 deg is under 3 px
+# (0.18 deg/px mid-sky; the lens solve's rms is 2 px), so real satellites sit
+# on the edge: Yaogan-40 03 (2026-11-23 05:54:41) fits at 0.32-0.60 deg
+# depending on the TLE epoch, and was missed with the TLEs of 2026-12-01.
+# 0.75 deg keeps it, for a chance veto of roughly 1% of real meteors
+# (interpolating the shifted-clock counts), which the precision goal accepts.
+MATCH_DEG = 0.75
 OVERLAP_DEG = 3.0    # slack along the path (timestamp and download jitter)
 CELESTRAK_URL = 'https://celestrak.org/NORAD/elements/gp.php?GROUP=active&FORMAT=csv'
 CACHE_HOURS = 24     # Celestrak updates every 2 h; a day old is plenty for this
