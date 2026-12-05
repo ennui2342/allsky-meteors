@@ -184,13 +184,18 @@ class SatelliteVeto:
             d = (r_ecef - self.obs) @ self.enu.T
             dirs[:, i, :] = d / numpy.linalg.norm(d, axis=1, keepdims=True)
         up = (dirs[:, :, 2] > 0).any(axis=1)
-        # sunlit at mid-exposure: outside Earth's cylindrical shadow
-        mid = samples // 2
-        sun = astro.sun_vec_eq(times[mid])
-        r = r_teme[:, mid, :]
-        proj = r @ sun
-        perp = numpy.linalg.norm(r - proj[:, None] * sun, axis=1)
-        sunlit = (proj > 0) | (perp > EARTH_RADIUS_KM)
+        # sunlit at any sample: outside Earth's cylindrical shadow. Not just at
+        # mid-exposure: a satellite entering or leaving shadow during the frame
+        # leaves a streak too, and the shadow-entry time is only as good as
+        # the TLE's along-track error (the ISS at 2026-11-22 18:27:46 enters
+        # shadow ~25 s after mid-exposure, so a TLE ~25 s out dropped it).
+        sunlit = numpy.zeros(len(r_teme), dtype=bool)
+        for i, t in enumerate(times):
+            sun = astro.sun_vec_eq(t)
+            r = r_teme[:, i, :]
+            proj = r @ sun
+            perp = numpy.linalg.norm(r - proj[:, None] * sun, axis=1)
+            sunlit |= (proj > 0) | (perp > EARTH_RADIUS_KM)
         idx = numpy.nonzero(ok & up & sunlit)[0]
         return dirs[idx], idx
 
