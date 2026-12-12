@@ -29,6 +29,12 @@ For each night frame, with the frames before and after it:
 Results go to `meteors.sqlite`, with a crop and a marked frame per candidate
 under `$ALLSKY_METEORS_HOME/YYYY-MM-DD/`.
 
+After every pass, `$ALLSKY_METEORS_HOME/public/` is rewritten for a web page to
+serve as-is: `meteors.json` (the last 30 nights: frames looked at and meteors
+per night, and each meteor's time, shower, position and length) and a crop
+and a marked frame for each meteor. Only the `meteor` class goes out; the
+database, possibles and vetoed streaks stay private.
+
 ## Commands
 
 ```
@@ -36,6 +42,7 @@ python -m allsky_meteors.scorer run                    new frames since the last
 python -m allsky_meteors.scorer night 2026-11-22 [--force]
 python -m allsky_meteors.scorer frame IMAGE_ID         one frame, verbose
 python -m allsky_meteors.scorer report [NIGHT]
+python -m allsky_meteors.scorer publish               rewrite public/ on its own
 python -m allsky_meteors.scorer inject NIGHT [--n 240] [--synthetic] [--verbose]   recall test
 ```
 
