@@ -18,6 +18,8 @@ aircraft strobes; measure the rest and give each
 
 Results go to ~/allsky-meteors/meteors.sqlite with a crop and a marked full
 frame per streak under ~/allsky-meteors/YYYY-MM-DD/.
+After each pass, public/ there gets meteors.json and images of the meteors
+alone, for a web page (publish.py; `publish` rewrites it on its own).
 """
 
 import argparse
@@ -37,6 +39,7 @@ import numpy
 
 from . import astro, db, detect, showers
 from .lens import angle_between, from_indi_config
+from .publish import publish
 
 logger = logging.getLogger('allsky_meteors')
 
@@ -577,6 +580,7 @@ def cmd_run(args):
     for night in sorted({r['dayDate'] for r in rows[start:-1]}):
         link_tracks(db, night, ctx.lens)
     logger.info('run: %d frames, %s', len(rows) - 1 - start, counts)
+    logger.info('published %d meteors', publish(ctx, db, HOME))
 
 
 def _process_window(ctx, db, rows, start, verbose):
@@ -613,6 +617,7 @@ def cmd_night(args):
     counts = process(ctx, db, rows, verbose=args.verbose)
     logger.info('night %s: %d frames in %.0f s: %s', args.night, len(rows), time.monotonic() - t0, counts)
     logger.info('night %s: %d on a track across frames', args.night, link_tracks(db, args.night, ctx.lens))
+    logger.info('published %d meteors', publish(ctx, db, HOME))
     cmd_report(argparse.Namespace(night=args.night, top=args.top))
 
 
@@ -632,6 +637,10 @@ def cmd_frame(args):
     for d in dets:
         print(d['cls'], d['conf'], d['spectacle'], d['reason'], [round(float(v)) for v in (*d['p1'], *d['p2'])])
         print('   ', json.dumps(d['features']))
+
+
+def cmd_publish(args):
+    logger.info('published %d meteors', publish(Context(), open_db(), HOME))
 
 
 def cmd_report(args):
@@ -835,6 +844,7 @@ def main(argv=None):
     p.add_argument('--top', type=int, default=25)
     p = sub.add_parser('frame')
     p.add_argument('image_id', type=int)
+    sub.add_parser('publish', help='rewrite public/ (meteors.json and images) from the results')
     p = sub.add_parser('report')
     p.add_argument('night', nargs='?')
     p.add_argument('--top', type=int, default=25)
@@ -852,7 +862,7 @@ def main(argv=None):
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(message)s')
     {'run': cmd_run, 'night': cmd_night, 'frame': cmd_frame, 'report': cmd_report, 'inject': cmd_inject,
-     'mlcrops': cmd_mlcrops}[args.cmd](args)
+     'mlcrops': cmd_mlcrops, 'publish': cmd_publish}[args.cmd](args)
 
 
 if __name__ == '__main__':
