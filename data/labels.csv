@@ -18,3 +18,5 @@ frame_time,x1,y1,x2,y2,label,note
 2026-11-23T05:39:31+00:00,758,62,734,59,not_good,glare
 2026-11-23T05:54:41+00:00,811,170,814,199,not_good,satellites, not a meteor: the Yaogan-40 03 formation (03A/03B along this streak at 0.48 deg, 03C along the fainter parallel streak at x ~826-832; TLEs of 2026-11-30); user spotted it 2026-11-23 and it had been labelled good
 2026-11-29T21:13:33+00:00,1015,375,829,238,not_good,user 2026-11-30: aircraft (red and green lights); its trail meets the trails in the frames before and after end to end
+2026-12-11T18:14:41+00:00,1027,549,1031,575,not_good,user 2026-12-12: aircraft (strobe beads); the tail of the trail vetoed in 18:13:18-18:14:20, 1.6 deg off its great circle
+2026-12-11T20:52:24+00:00,615,138,592,142,not_good,user 2026-12-12: aircraft (strobe beads); the end of a beaded trail vetoed in the same frame, split off where the trail bends

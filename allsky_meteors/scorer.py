@@ -71,6 +71,18 @@ TRACK_NEAR_DEG = 45.0        # ...not too far along it...
 # trails still meet end to end (2026-11-29 21:13:33, ends 7 px apart)
 TRACK_TOUCH_DEG = 2.5
 TRACK_TOUCH_ANGLE_DEG = 30
+# Two looser links, only to a streak already vetoed as a moving object
+# (TRACK_VETOED), which is far more likely to be the same object than chance:
+# - the same frame, touching end to end: a bent aircraft trail that merged as
+#   two streaks, one vetoed (2026-12-11 20:52:24, 1.5 deg apart, in line);
+# - another frame, following on along the vetoed streak's own great circle
+#   (the longer streak's circle: a short piece's direction is poorly fixed),
+#   heading the same way. Aircraft paths curve, so wider than TRACK_PERP_DEG
+#   (2026-12-11 18:14:41: 1.6 deg off, 12 deg on, 6 deg turned).
+TRACK_VETOED = ('aircraft', 'moving', 'satellite')
+TRACK_FOLLOW_PERP_DEG = 2.0
+TRACK_FOLLOW_NEAR_DEG = 15.0
+TRACK_FOLLOW_ANGLE_DEG = 15.0
 EVEN_TAPER = 0.5             # meteor class needs this much fade...
 EVEN_FLAT_CV = 0.25          # ...or this much brightness variation
 METEOR_CONF = 65
@@ -323,7 +335,8 @@ def link_tracks(db, night, lens):
     """A meteor or possible that lines up with a streak in another frame
     within TRACK_WINDOW_S is one object moving across frames (a satellite or
     aircraft whose exposures leave gaps too long for the continuation test,
-    e.g. 6 s exposures every 15 s at dusk). Reclasses them as moving."""
+    e.g. 6 s exposures every 15 s at dusk), as is one that touches a vetoed
+    streak in its own frame (track_link). Reclasses them as moving."""
     rows = db.execute('select id, image_id, frame_time, x1, y1, x2, y2, cls from detections where night = ?'
                       ' order by frame_time', (night,)).fetchall()
     t = [datetime.fromisoformat(r[2]).timestamp() for r in rows]
@@ -334,30 +347,47 @@ def link_tracks(db, night, lens):
         nn = float(numpy.linalg.norm(nv))
         normals.append(nv / nn if nn > 1e-6 else None)
 
-    def deg(u, v):
-        return math.degrees(float(angle_between(u, v)))
-
     n = 0
     for i, r in enumerate(rows):
         if r[7] not in ('meteor', 'possible') or normals[i] is None:
             continue
         for j, o in enumerate(rows):
-            if o[1] == r[1] or abs(t[j] - t[i]) > TRACK_WINDOW_S:
-                continue
-            near = min(deg(p, q) for p in ends[j] for q in ends[i])
-            perp = max(abs(math.degrees(math.asin(min(1.0, abs(float(normals[i] @ p)))))) for p in ends[j])
-            on_track = perp <= TRACK_PERP_DEG and near <= TRACK_NEAR_DEG
-            touching = False
-            if near <= TRACK_TOUCH_DEG and normals[j] is not None:
-                between = math.degrees(math.acos(min(1.0, abs(float(normals[i] @ normals[j])))))
-                touching = between <= TRACK_TOUCH_ANGLE_DEG
-            if on_track or touching:
+            rule = abs(t[j] - t[i]) <= TRACK_WINDOW_S and track_link(
+                ends[i], normals[i], ends[j], normals[j], o[1] == r[1], o[7] in TRACK_VETOED)
+            if rule:
                 db.execute("update detections set cls = 'moving', conf = 0, reason = ? where id = ?",
-                           (f'on one track with #{o[0]} ({o[2][11:19]})', r[0]))
+                           (f'on one track with #{o[0]} ({o[2][11:19]}, {rule})', r[0]))
                 n += 1
                 break
     db.commit()
     return n
+
+
+def _off_circle(normal, points):
+    """Largest angle (deg) of points from the great circle with this normal."""
+    return max(abs(math.degrees(math.asin(min(1.0, abs(float(normal @ p)))))) for p in points)
+
+
+def track_link(ends_i, normal_i, ends_j, normal_j, same_frame, j_vetoed):
+    """Is streak i (a candidate) the same moving object as streak j? -> the
+    rule that says so, or None. Ends are sky unit vectors, normals their
+    great circles' (None for a dot)."""
+    near = min(math.degrees(float(angle_between(p, q))) for p in ends_j for q in ends_i)
+    between = (math.degrees(math.acos(min(1.0, abs(float(normal_i @ normal_j)))))
+               if normal_j is not None else 90.0)
+    touching = near <= TRACK_TOUCH_DEG and between <= TRACK_TOUCH_ANGLE_DEG
+    if same_frame:
+        return 'same frame' if j_vetoed and touching else None
+    if touching:
+        return 'touching'
+    if _off_circle(normal_i, ends_j) <= TRACK_PERP_DEG and near <= TRACK_NEAR_DEG:
+        return 'on track'
+    if not j_vetoed or normal_j is None or near > TRACK_FOLLOW_NEAR_DEG or between > TRACK_FOLLOW_ANGLE_DEG:
+        return None
+    span_i = math.degrees(float(angle_between(*ends_i)))
+    span_j = math.degrees(float(angle_between(*ends_j)))
+    longer, points = (normal_j, ends_i) if span_j >= span_i else (normal_i, ends_j)
+    return 'follows on' if _off_circle(longer, points) <= TRACK_FOLLOW_PERP_DEG else None
 
 
 def analyse(ctx, row, prev_row, next_row, use_sats=True, frame=None):
