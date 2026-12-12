@@ -4,7 +4,10 @@
 # ALLSKY_METEORS_CONFIG, ALLSKY_METEORS_HOME and TZ (README).
 FROM python:3.12-slim
 
+# The upgrade picks up Debian security fixes newer than the base image; the
+# weekly scheduled build (build.yml) runs it without the layer cache.
 RUN apt-get update \
+    && apt-get upgrade -y --no-install-recommends \
     && apt-get install -y --no-install-recommends tzdata \
     && rm -rf /var/lib/apt/lists/*
 
