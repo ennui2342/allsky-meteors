@@ -14,7 +14,9 @@ For each night frame, with the frames before and after it:
    - **satellite:** a catalogued satellite's predicted path during the
      exposure runs along the streak (both ends within 0.75 deg);
    - **moving:** the streak continues into a neighbouring frame, or lines up
-     with a streak in another frame within 40 s (satellites, aircraft);
+     with a streak in another frame within 40 s, or touches the end of a
+     vetoed streak in its own frame, or follows on from one along its path
+     (satellites, aircraft);
    - **aircraft:** strobe beads, ripple, red/green lights, dashes, or a
      parallel companion streak;
    - **cloud:** the sky changing around the streak, or glow beside it;
@@ -82,6 +84,9 @@ These need numpy, opencv, scipy and, for GMN, `ai-edge-litert`.
 - `tools/sat_accuracy.py`: how closely a night's streaks fit predicted
   satellite paths, at the true time and with the clock shifted (chance
   matches). It is the basis for the 0.75 deg match tolerance.
+- `tools/track_chance.py`: how often each track-linking rule links a streak
+  to unrelated streaks from other times (chance), and which candidates each
+  rule links at the true time.
 
 ## Data
 
