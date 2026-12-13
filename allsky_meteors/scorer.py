@@ -110,8 +110,13 @@ WET_DARK_MIN = 3.0
 # bump when a rule change should reach nights already scored: `run` re-analyses
 # the meteors and possibles of the last PUBLISH_NIGHTS nights scored under
 # older rules (recheck), at most RECHECK_FRAMES frames a pass
-RULES = 2
+RULES = 3
 RECHECK_FRAMES = 60
+# ...without the satellite veto for frames older than this: today's orbits run
+# back weeks are too loose for a 0.75 deg match (2026-11-23 17:37:26, a meteor
+# the first pass passed, rechecked on 12-13 as TANDEM-X 0.69 deg off), and
+# the first pass had that night's orbits
+RECHECK_SATS_DAYS = 3
 EVEN_TAPER = 0.5             # meteor class needs this much fade...
 EVEN_FLAT_CV = 0.25          # ...or this much brightness variation
 METEOR_CONF = 65
@@ -694,16 +699,19 @@ def recheck(ctx, db, limit=RECHECK_FRAMES):
     veto removed) from the last PUBLISH_NIGHTS nights that were scored under older RULES, newest first,
     then redo those nights' track links, so a new veto reaches results
     already published. A frame whose file or neighbours have gone keeps its
-    old result. -> frames re-analysed."""
+    old result; one older than RECHECK_SATS_DAYS keeps its first pass's
+    satellite verdict. -> frames re-analysed."""
     nights = [r[0] for r in db.execute('select distinct night from processed order by night desc limit ?',
                                        (PUBLISH_NIGHTS,))]
     if not nights:
         return 0
     marks = ','.join('?' * len(nights))
     ids = [r[0] for r in db.execute(
-        # and streaks the noise veto removed, as RULES 2 relaxed it
+        # and streaks the noise veto removed (RULES 2 relaxed it) or that a
+        # recheck classed satellite with stale orbits (RULES 3)
         f"select distinct image_id from detections where (cls in ('meteor', 'possible') "
-        f"or reason like 'sky changing all over%') and night in ({marks}) "
+        f"or reason like 'sky changing all over%' "
+        f"or (cls = 'satellite' and json_extract(features, '$.rules') is not null)) and night in ({marks}) "
         "and coalesce(json_extract(features, '$.rules'), 0) < ? order by image_id desc limit ?",
         (*nights, RULES, limit))]
     redone, n = set(), 0
@@ -716,9 +724,19 @@ def recheck(ctx, db, limit=RECHECK_FRAMES):
         prev_row = prev_row if prev_row and adjacent(prev_row, row) else None
         next_row = next_row if next_row and adjacent(row, next_row) else None
         t0 = time.monotonic()
-        status, dets = analyse(ctx, row, prev_row, next_row)
+        recent = datetime.now(timezone.utc) - frame_end(row) < timedelta(days=RECHECK_SATS_DAYS)
+        status, dets = analyse(ctx, row, prev_row, next_row, use_sats=recent)
         if status != 'ok':
             continue
+        if not recent:
+            # keep the first pass's satellite matches, made with that night's orbits
+            sats = db.execute("select x1, y1, x2, y2, reason from detections where image_id = ? and "
+                              "cls = 'satellite' and json_extract(features, '$.rules') is null",
+                              (image_id,)).fetchall()
+            for d in dets:
+                for x1, y1, x2, y2, reason in sats:
+                    if d['cls'] != 'satellite' and _matches(d, (x1, y1), (x2, y2)):
+                        d.update(cls='satellite', reason=reason, conf=0)
         record(ctx, db, row, status, dets, int((time.monotonic() - t0) * 1000))
         db.commit()
         redone.add(row['dayDate'])
