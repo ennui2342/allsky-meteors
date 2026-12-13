@@ -63,8 +63,16 @@ LOCAL_ACTIVITY_MAX = 0.1     # cloud: share of the sky around the streak that ch
                              # (2026-11-21 moonlit wisps 0.16-0.91; meteor 0.005)
 SKY_NOISE_MAX = 5.0          # cloud: noise of the whole new-light image, 8-bit DN, when
                              # the sky changes all over (clear nights <= 3.4, real
-                             # meteors 0.5-1.5; an aircraft among moving cloud
-                             # 2026-12-12 21:24:05, 9.9)
+                             # meteors 0.5-1.5)...
+# ...unless the streak itself is a long, thin, clean line: cloud dims a bright
+# meteor but doesn't distort it. Injected into cloudy and wet nights, 47 of 61
+# bright meteors vetoed for noise or wet would pass this, and no real wet or
+# noise artefact scoring 45+ on eight nights does (glints are short and fat,
+# elongation 5-8). Wet isn't overridden: drops distort what they show.
+CLEAN_ELONG_MIN = 15.0
+CLEAN_LENGTH_MIN_DEG = 8.0
+CLEAN_SIDE_MAX = 0.15
+CLEAN_SNR_MIN = 10.0
 TWILIGHT_SUN_ALT = -12.0     # sun higher than this: sky too bright to show off a meteor
 EDGE_PX = 20                 # streak this close to the mask edge (trees, house, rim)
 # track linking, in sky coordinates (great circles from the lens model, so
@@ -102,7 +110,7 @@ WET_DARK_MIN = 3.0
 # bump when a rule change should reach nights already scored: `run` re-analyses
 # the meteors and possibles of the last PUBLISH_NIGHTS nights scored under
 # older rules (recheck), at most RECHECK_FRAMES frames a pass
-RULES = 1
+RULES = 2
 RECHECK_FRAMES = 60
 EVEN_TAPER = 0.5             # meteor class needs this much fade...
 EVEN_FLAT_CV = 0.25          # ...or this much brightness variation
@@ -323,6 +331,12 @@ def score(f):
     return conf, int(round(sp))
 
 
+def clean_line(f):
+    """A long, thin streak with no glow beside it, clear of the noise."""
+    return (f['elong'] >= CLEAN_ELONG_MIN and f['length_deg'] >= CLEAN_LENGTH_MIN_DEG
+            and f['side_ratio'] <= CLEAN_SIDE_MAX and f['peak_snr'] >= CLEAN_SNR_MIN)
+
+
 def shape_veto(f):
     """Vetoes that need only the streak's own features (no neighbouring
     frames): aircraft strobes and lights, cloud. -> (cls, reason) or
@@ -337,7 +351,7 @@ def shape_veto(f):
         return 'aircraft', f'strobe ripple ({f["ripple_rel"]})'
     if f['local_activity'] >= LOCAL_ACTIVITY_MAX:
         return 'cloud', f'sky changing around it ({f["local_activity"]:.0%})'
-    if f['sigma'] >= SKY_NOISE_MAX:
+    if f['sigma'] >= SKY_NOISE_MAX and not clean_line(f):
         return 'cloud', f'sky changing all over (noise {f["sigma"]})'
     if f['side_ratio'] >= SIDE_RATIO_MAX:
         return 'cloud', f'glow beside the line ({f["side_ratio"]})'
@@ -676,8 +690,8 @@ def cmd_frame(args):
 
 
 def recheck(ctx, db, limit=RECHECK_FRAMES):
-    """Re-analyse frames with a meteor or possible from the last
-    PUBLISH_NIGHTS nights that were scored under older RULES, newest first,
+    """Re-analyse frames with a meteor or possible (or a streak a relaxed
+    veto removed) from the last PUBLISH_NIGHTS nights that were scored under older RULES, newest first,
     then redo those nights' track links, so a new veto reaches results
     already published. A frame whose file or neighbours have gone keeps its
     old result. -> frames re-analysed."""
@@ -687,7 +701,9 @@ def recheck(ctx, db, limit=RECHECK_FRAMES):
         return 0
     marks = ','.join('?' * len(nights))
     ids = [r[0] for r in db.execute(
-        f"select distinct image_id from detections where cls in ('meteor', 'possible') and night in ({marks}) "
+        # and streaks the noise veto removed, as RULES 2 relaxed it
+        f"select distinct image_id from detections where (cls in ('meteor', 'possible') "
+        f"or reason like 'sky changing all over%') and night in ({marks}) "
         "and coalesce(json_extract(features, '$.rules'), 0) < ? order by image_id desc limit ?",
         (*nights, RULES, limit))]
     redone, n = set(), 0
