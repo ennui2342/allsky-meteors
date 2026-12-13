@@ -19,8 +19,9 @@ For each night frame, with the frames before and after it:
      (satellites, aircraft);
    - **aircraft:** strobe beads, ripple, red/green lights, dashes, or a
      parallel companion streak;
-   - **cloud:** the sky changing around the streak or all over, or glow
-     beside it;
+   - **cloud:** the sky changing around the streak, or all over unless the
+     streak is a long, thin, clean line (cloud dims a meteor but doesn't
+     distort it), or glow beside it;
    - **wet:** raindrops on the dome. Drops shift between frames and leave
      drop-shaped dark patches in the new light, and glints in them look like
      short meteors; the streak is vetoed when enough of the sky within about
