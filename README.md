@@ -19,12 +19,17 @@ For each night frame, with the frames before and after it:
      (satellites, aircraft);
    - **aircraft:** strobe beads, ripple, red/green lights, dashes, or a
      parallel companion streak;
-   - **cloud:** the sky changing around the streak, or glow beside it;
+   - **cloud:** the sky changing around the streak or all over, or glow
+     beside it;
+   - **wet:** raindrops on the dome. Drops shift between frames and leave
+     drop-shaped dark patches in the new light, and glints in them look like
+     short meteors; the streak is vetoed when enough of the sky within about
+     25 deg of it went dark that way (drifting moonlit cloud does it too);
 4. **Score:** what's left is scored 0-100 on taper, thinness, SNR and a
    shower radiant, with penalties for strobe ripple, side glow, breaks, width,
    Moon glare and the mask edge. The classes are `meteor` (>= 65), `possible`
-   (>= 45) and `junk`. Twilight and evenly bright streaks are capped at
-   `possible`.
+   (>= 45) and `junk`. Twilight and evenly bright streaks, and streaks in a
+   frame without a neighbour on both sides, are capped at `possible`.
 
 Results go to `meteors.sqlite`, with a crop and a marked frame per candidate
 under `$ALLSKY_METEORS_HOME/YYYY-MM-DD/`.
@@ -35,6 +40,12 @@ per night, and each meteor's time, shower, position and length) and a crop
 and a marked frame for each meteor. Only the `meteor` class goes out; the
 database, possibles and vetoed streaks stay private.
 
+When the rules change in a way that should reach results already published,
+`RULES` in `scorer.py` goes up by one: each `run` then re-analyses up to 60
+frames with a meteor or possible from the last 30 nights scored under older
+rules (newest first, while their files last) and redoes those nights' track
+links, until none are left. `recheck` does them all at once.
+
 ## Commands
 
 ```
@@ -43,6 +54,7 @@ python -m allsky_meteors.scorer night 2026-11-22 [--force]
 python -m allsky_meteors.scorer frame IMAGE_ID         one frame, verbose
 python -m allsky_meteors.scorer report [NIGHT]
 python -m allsky_meteors.scorer publish               rewrite public/ on its own
+python -m allsky_meteors.scorer recheck               re-analyse candidates scored under older rules
 python -m allsky_meteors.scorer inject NIGHT [--n 240] [--synthetic] [--verbose]   recall test
 ```
 

@@ -153,6 +153,29 @@ def detect(d, mask, sigma, min_len=MIN_STREAK_PX, min_elong=MIN_ELONGATION, k=K_
     return streaks, info
 
 
+def dark_patches(d, mask, sigma, k=5.0):
+    """Sky in patches (3 x 3 px or more) at least k sigma darker than a
+    neighbour frame. Raindrops on the dome shift between frames and leave
+    drop-shaped dark patches all over the new-light image (and glints in them
+    that look like short meteors), as does drifting moonlit cloud; on a clear
+    sky only a neighbour's aircraft track or a twinkling star goes dark."""
+    dark = ((d < -k * sigma) & mask).astype(numpy.uint8)
+    return cv2.morphologyEx(dark, cv2.MORPH_OPEN, numpy.ones((3, 3), numpy.uint8)).astype(bool)
+
+
+def dark_near(dark, mask, p1, p2, radius):
+    """Per mille of the sky within radius px of the segment p1-p2 that is in
+    dark patches."""
+    h, w = mask.shape
+    x1, x2 = int(max(min(p1[0], p2[0]) - radius, 0)), int(min(max(p1[0], p2[0]) + radius + 1, w))
+    y1, y2 = int(max(min(p1[1], p2[1]) - radius, 0)), int(min(max(p1[1], p2[1]) + radius + 1, h))
+    yy, xx = numpy.mgrid[y1:y2, x1:x2]
+    seg = p2 - p1
+    t = numpy.clip(((xx - p1[0]) * seg[0] + (yy - p1[1]) * seg[1]) / max(float(seg @ seg), 1e-6), 0, 1)
+    near = (numpy.hypot(xx - (p1[0] + t * seg[0]), yy - (p1[1] + t * seg[1])) <= radius) & mask[y1:y2, x1:x2]
+    return 1000.0 * float(dark[y1:y2, x1:x2][near].mean()) if near.any() else 0.0
+
+
 def _sample(img, xs, ys):
     return cv2.remap(img, xs.astype(numpy.float32), ys.astype(numpy.float32), cv2.INTER_LINEAR,
                      borderMode=cv2.BORDER_CONSTANT, borderValue=0)
