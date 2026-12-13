@@ -20,3 +20,16 @@ frame_time,x1,y1,x2,y2,label,note
 2026-11-29T21:13:33+00:00,1015,375,829,238,not_good,user 2026-11-30: aircraft (red and green lights); its trail meets the trails in the frames before and after end to end
 2026-12-11T18:14:41+00:00,1027,549,1031,575,not_good,user 2026-12-12: aircraft (strobe beads); the tail of the trail vetoed in 18:13:18-18:14:20, 1.6 deg off its great circle
 2026-12-11T20:52:24+00:00,615,138,592,142,not_good,user 2026-12-12: aircraft (strobe beads); the end of a beaded trail vetoed in the same frame, split off where the trail bends
+2026-11-23T17:37:26+00:00,854,456,831,525,good,user 2026-12-13: viable (Zephyr page review)
+2026-11-27T19:27:44+00:00,325,482,343,530,good,user 2026-12-13: viable (Zephyr page review); moonlit haze
+2026-11-29T17:50:53+00:00,886,232,852,214,not_good,user 2026-12-13: aircraft; published only because the night was scored before the aircraft track rules (recheck)
+2026-11-30T19:18:08+00:00,332,353,343,411,not_good,user 2026-12-13: water on the dome (glint in a raindrop); dark_near 12
+2026-12-02T18:23:38+00:00,555,202,513,208,not_good,user 2026-12-13: water on the dome; dark_near 16
+2026-12-02T19:04:09+00:00,516,234,503,256,not_good,user 2026-12-13: water on the dome; dark_near 14
+2026-12-02T19:10:54+00:00,711,151,684,156,not_good,user 2026-12-13: water on the dome; dark_near 28
+2026-12-02T21:34:29+00:00,444,613,469,640,not_good,user 2026-12-13: water on the dome; dark_near 10
+2026-12-02T23:14:16+00:00,613,164,570,137,not_good,user 2026-12-13: water on the dome; dark_near 0 against the previous frame alone (no next frame: a 3-minute gap)
+2026-12-02T23:17:17+00:00,938,245,954,270,not_good,user 2026-12-13: water on the dome; dark_near 4.6
+2026-12-03T00:38:51+00:00,408,286,387,377,not_good,user 2026-12-13: water on the dome; dark_near 5.6
+2026-12-05T20:46:41+00:00,592,529,620,559,not_good,user 2026-12-13: aircraft (two short parallel dashes); not caught yet
+2026-12-12T21:24:05+00:00,701,357,631,315,not_good,user 2026-12-13: aircraft among moving cloud; sky noise 9.9

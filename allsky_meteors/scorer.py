@@ -39,7 +39,7 @@ import numpy
 
 from . import astro, db, detect, showers
 from .lens import angle_between, from_indi_config
-from .publish import publish
+from .publish import PUBLISH_NIGHTS, publish
 
 logger = logging.getLogger('allsky_meteors')
 
@@ -61,6 +61,10 @@ RIPPLE_BEADS_MIN = 3         # ...and repeated peaks: one flare on a short meteo
 SIDE_RATIO_MAX = 0.5         # cloud: glow beside the line this bright relative to it
 LOCAL_ACTIVITY_MAX = 0.1     # cloud: share of the sky around the streak that changed
                              # (2026-11-21 moonlit wisps 0.16-0.91; meteor 0.005)
+SKY_NOISE_MAX = 5.0          # cloud: noise of the whole new-light image, 8-bit DN, when
+                             # the sky changes all over (clear nights <= 3.4, real
+                             # meteors 0.5-1.5; an aircraft among moving cloud
+                             # 2026-12-12 21:24:05, 9.9)
 TWILIGHT_SUN_ALT = -12.0     # sun higher than this: sky too bright to show off a meteor
 EDGE_PX = 20                 # streak this close to the mask edge (trees, house, rim)
 # track linking, in sky coordinates (great circles from the lens model, so
@@ -86,6 +90,20 @@ TRACK_VETOED = ('aircraft', 'moving', 'satellite')
 TRACK_FOLLOW_PERP_DEG = 2.0
 TRACK_FOLLOW_NEAR_DEG = 15.0
 TRACK_FOLLOW_ANGLE_DEG = 15.0
+# wet dome: this many per mille of the sky within WET_RADIUS_PX of the streak
+# went dark between frames in drop-shaped patches (detect.dark_patches).
+# Local, as moonlit cloud drifting at one side of a clear frame does the same.
+# Set 2026-12-13: glints in raindrops published as meteors on 2026-11-30 and
+# 12-02 were at 4.6-28 and other glints there down to 3.5; real meteors 0.
+# The glare round a bright Moon flickers too: injection test on 2026-11-20,
+# 3 of 200 meteors vetoed, all beside the Moon.
+WET_RADIUS_PX = 150          # ~25 deg
+WET_DARK_MIN = 3.0
+# bump when a rule change should reach nights already scored: `run` re-analyses
+# the meteors and possibles of the last PUBLISH_NIGHTS nights scored under
+# older rules (recheck), at most RECHECK_FRAMES frames a pass
+RULES = 1
+RECHECK_FRAMES = 60
 EVEN_TAPER = 0.5             # meteor class needs this much fade...
 EVEN_FLAT_CV = 0.25          # ...or this much brightness variation
 METEOR_CONF = 65
@@ -319,6 +337,8 @@ def shape_veto(f):
         return 'aircraft', f'strobe ripple ({f["ripple_rel"]})'
     if f['local_activity'] >= LOCAL_ACTIVITY_MAX:
         return 'cloud', f'sky changing around it ({f["local_activity"]:.0%})'
+    if f['sigma'] >= SKY_NOISE_MAX:
+        return 'cloud', f'sky changing all over (noise {f["sigma"]})'
     if f['side_ratio'] >= SIDE_RATIO_MAX:
         return 'cloud', f'glow beside the line ({f["side_ratio"]})'
     if f['dashed'] >= 0.4 and f['runs'] >= 4:
@@ -413,6 +433,7 @@ def analyse(ctx, row, prev_row, next_row, use_sats=True, frame=None):
     if d is None:
         return scales, []
     sigma = detect.robust_sigma(d, ctx.mask_idx)
+    dark = detect.dark_patches(d, mask, sigma)
     streaks, info = detect.detect(d, mask, sigma)
     if streaks is None:
         return f'skipped: {info}', []
@@ -449,6 +470,8 @@ def analyse(ctx, row, prev_row, next_row, use_sats=True, frame=None):
         f['moonmode'] = bool(row['moonmode'])
         f['indi_detections'] = row['detections']
         f['sigma'] = round(sigma, 2)
+        f['dark_near'] = round(detect.dark_near(dark, mask, s['p1'], s['p2'], WET_RADIUS_PX), 1)
+        f['rules'] = RULES
         f['sun_alt_deg'] = sun_alt
         f['edge_px'] = edge_px(ctx, s)
         sh = showers.associate(v1, v2, mid_time, ctx.lat, ctx.lon, active)
@@ -469,6 +492,8 @@ def analyse(ctx, row, prev_row, next_row, use_sats=True, frame=None):
             cls, reason = 'aircraft', 'parallel companion streak (navigation lights)'
         if not cls:
             cls, reason = shape_veto(f)
+        if not cls and f['dark_near'] >= WET_DARK_MIN:
+            cls, reason = 'wet', f'raindrops on the dome or drifting cloud ({f["dark_near"]} per mille went dark nearby)'
         conf, spect = score(f)
         if cls:
             conf = 0
@@ -477,6 +502,11 @@ def analyse(ctx, row, prev_row, next_row, use_sats=True, frame=None):
             reason = ''
             if cls == 'meteor' and sun_alt > TWILIGHT_SUN_ALT:
                 cls, reason = 'possible', f'twilight (sun {sun_alt} deg)'
+            # with a frame missing on one side, half the continuation and
+            # wet-dome evidence is missing too (2026-12-02 23:14:16, a glint
+            # in a raindrop before a 3-minute gap)
+            if cls == 'meteor' and len(nbrs) < 2:
+                cls, reason = 'possible', f'no {"next" if nbrs[0][0] == "previous" else "previous"} frame'
             # a showable meteor fades or flares along its trail; an even
             # streak is more likely a steady light (tentative: from labels
             # 2026-11-22, one even 15 deg streak vs two good meteors)
@@ -575,12 +605,18 @@ def cmd_run(args):
     # the newest frame is held back until its successor exists
     if len(rows) - 1 <= start:
         logger.info('run: no new frames')
-        return
-    counts = _process_window(ctx, db, rows, start, args.verbose)
-    for night in sorted({r['dayDate'] for r in rows[start:-1]}):
-        link_tracks(db, night, ctx.lens)
-    logger.info('run: %d frames, %s', len(rows) - 1 - start, counts)
-    logger.info('published %d meteors', publish(ctx, db, HOME))
+        new = False
+    else:
+        counts = _process_window(ctx, db, rows, start, args.verbose)
+        for night in sorted({r['dayDate'] for r in rows[start:-1]}):
+            link_tracks(db, night, ctx.lens)
+        logger.info('run: %d frames, %s', len(rows) - 1 - start, counts)
+        new = True
+    n = recheck(ctx, db)
+    if n:
+        logger.info('rechecked %d frames scored under older rules', n)
+    if new or n:
+        logger.info('published %d meteors', publish(ctx, db, HOME))
 
 
 def _process_window(ctx, db, rows, start, verbose):
@@ -637,6 +673,56 @@ def cmd_frame(args):
     for d in dets:
         print(d['cls'], d['conf'], d['spectacle'], d['reason'], [round(float(v)) for v in (*d['p1'], *d['p2'])])
         print('   ', json.dumps(d['features']))
+
+
+def recheck(ctx, db, limit=RECHECK_FRAMES):
+    """Re-analyse frames with a meteor or possible from the last
+    PUBLISH_NIGHTS nights that were scored under older RULES, newest first,
+    then redo those nights' track links, so a new veto reaches results
+    already published. A frame whose file or neighbours have gone keeps its
+    old result. -> frames re-analysed."""
+    nights = [r[0] for r in db.execute('select distinct night from processed order by night desc limit ?',
+                                       (PUBLISH_NIGHTS,))]
+    if not nights:
+        return 0
+    marks = ','.join('?' * len(nights))
+    ids = [r[0] for r in db.execute(
+        f"select distinct image_id from detections where cls in ('meteor', 'possible') and night in ({marks}) "
+        "and coalesce(json_extract(features, '$.rules'), 0) < ? order by image_id desc limit ?",
+        (*nights, RULES, limit))]
+    redone, n = set(), 0
+    for image_id in ids:
+        by = {r['id']: r for r in frame_rows('id between ? and ?', (image_id - 1, image_id + 1))}
+        row = by.get(image_id)
+        if row is None:
+            continue
+        prev_row, next_row = by.get(image_id - 1), by.get(image_id + 1)
+        prev_row = prev_row if prev_row and adjacent(prev_row, row) else None
+        next_row = next_row if next_row and adjacent(row, next_row) else None
+        t0 = time.monotonic()
+        status, dets = analyse(ctx, row, prev_row, next_row)
+        if status != 'ok':
+            continue
+        record(ctx, db, row, status, dets, int((time.monotonic() - t0) * 1000))
+        db.commit()
+        redone.add(row['dayDate'])
+        n += 1
+    for night in sorted(redone):
+        link_tracks(db, night, ctx.lens)
+    return n
+
+
+def cmd_recheck(args):
+    ctx = Context()
+    db = open_db()
+    total = 0
+    while True:
+        n = recheck(ctx, db)
+        if not n:
+            break
+        total += n
+    logger.info('rechecked %d frames', total)
+    logger.info('published %d meteors', publish(ctx, db, HOME))
 
 
 def cmd_publish(args):
@@ -777,7 +863,7 @@ def cmd_inject(args):
             r['found'] += 1
             if hit['cls'] in ('meteor', 'possible'):
                 r[hit['cls']] += 1
-            elif hit['cls'] in ('moving', 'aircraft', 'satellite', 'cloud'):
+            elif hit['cls'] in ('moving', 'aircraft', 'satellite', 'cloud', 'wet'):
                 r['vetoed'] += 1
                 if kind == 'meteor':
                     why = hit['reason'].split('(')[0].strip()
@@ -845,6 +931,7 @@ def main(argv=None):
     p = sub.add_parser('frame')
     p.add_argument('image_id', type=int)
     sub.add_parser('publish', help='rewrite public/ (meteors.json and images) from the results')
+    sub.add_parser('recheck', help='re-analyse recent candidates scored under older rules (run does some each pass)')
     p = sub.add_parser('report')
     p.add_argument('night', nargs='?')
     p.add_argument('--top', type=int, default=25)
@@ -862,7 +949,7 @@ def main(argv=None):
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(message)s')
     {'run': cmd_run, 'night': cmd_night, 'frame': cmd_frame, 'report': cmd_report, 'inject': cmd_inject,
-     'mlcrops': cmd_mlcrops, 'publish': cmd_publish}[args.cmd](args)
+     'mlcrops': cmd_mlcrops, 'publish': cmd_publish, 'recheck': cmd_recheck}[args.cmd](args)
 
 
 if __name__ == '__main__':
