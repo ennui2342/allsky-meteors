@@ -52,8 +52,12 @@ BEAD_DENSITY_MIN = 3.0       # ...at least this many per 100 px
 COLOUR_VAR_MIN = 0.15        # aircraft: red/green alternation along the trail
 # aircraft: red beacon and green nav light alternating along the trail. Set
 # 2026-11-30 from nights before the white-balance change: good meteors 0-2
-# flips, satellites <= 3, an aircraft that got through as a meteor 13. Recheck
-# after the change (tm 3ddcb235).
+# flips, satellites <= 3, an aircraft that got through as a meteor 13.
+# Rechecked 2026-12-15 on the frames since the change (nights 11-30..12-14,
+# mostly 12-07 and 12-11): aircraft flip more (47 % >= 5, was 15 %), meteors and
+# possibles still 0-2, satellites 0-4 bar one glinting LARES pass (6), so this
+# and COLOUR_VAR_MIN stay (meteors and possibles colour_var <= 0.16, none with
+# 3+ beads).
 COLOUR_FLIPS_MIN = 5
 RIPPLE_REL_MIN = 0.25        # aircraft: strobe beads (profile swing / level)...
 RIPPLE_MIN = 1.5             # ...and in noise units, so faint noisy trails don't count
