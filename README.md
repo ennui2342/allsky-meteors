@@ -15,8 +15,8 @@ For each night frame, with the frames before and after it:
      exposure runs along the streak (both ends within 0.75 deg);
    - **moving:** the streak continues into a neighbouring frame, or lines up
      with a streak in another frame within 40 s, or touches the end of a
-     vetoed streak in its own frame, or follows on from one along its path
-     (satellites, aircraft);
+     vetoed streak in its own frame, or follows on from one along its path,
+     in another frame or its own (satellites, aircraft);
    - **aircraft:** strobe beads, ripple, red/green lights, dashes, or a
      parallel companion streak;
    - **cloud:** the sky changing around the streak, or all over unless the
@@ -46,6 +46,11 @@ When the rules change in a way that should reach results already published,
 frames with a meteor or possible from the last 30 nights scored under older
 rules (newest first, while their files last) and redoes those nights' track
 links, until none are left. `recheck` does them all at once.
+
+A change to the track-linking rules alone bumps `TRACK_RULES` instead: the next
+`run` redoes the track links of the last 30 nights once (kept in the
+database's `user_version`). Nothing is re-analysed, so it is safe after the
+camera or its mask has moved.
 
 ## Commands
 

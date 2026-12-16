@@ -90,7 +90,7 @@ TRACK_TOUCH_ANGLE_DEG = 30
 # (TRACK_VETOED), which is far more likely to be the same object than chance:
 # - the same frame, touching end to end: a bent aircraft trail that merged as
 #   two streaks, one vetoed (2026-12-11 20:52:24, 1.5 deg apart, in line);
-# - another frame, following on along the vetoed streak's own great circle
+# - the same or another frame, following on along the vetoed streak's own great circle
 #   (the longer streak's circle: a short piece's direction is poorly fixed),
 #   heading the same way. Aircraft paths curve, so wider than TRACK_PERP_DEG
 #   (2026-12-11 18:14:41: 1.6 deg off, 12 deg on, 6 deg turned).
@@ -98,6 +98,13 @@ TRACK_VETOED = ('aircraft', 'moving', 'satellite')
 TRACK_FOLLOW_PERP_DEG = 2.0
 TRACK_FOLLOW_NEAR_DEG = 15.0
 TRACK_FOLLOW_ANGLE_DEG = 15.0
+# In the same frame that catches a strobing aircraft whose trail split at a
+# dim stretch between flashes: 2026-12-13 17:11:31, the beaded half vetoed,
+# the other half (two beads) published as a meteor, 4.6 deg on, 4 deg turned.
+# Bump TRACK_RULES when these rules change: `run` then relinks the last
+# PUBLISH_NIGHTS nights once (no re-analysis, so no frame is rescored with a
+# mask or lens that has changed since).
+TRACK_RULES = 1
 # wet dome: this many per mille of the sky within WET_RADIUS_PX of the streak
 # went dark between frames in drop-shaped patches (detect.dark_patches).
 # Local, as moonlit cloud drifting at one side of a clear frame does the same.
@@ -419,17 +426,28 @@ def track_link(ends_i, normal_i, ends_j, normal_j, same_frame, j_vetoed):
                if normal_j is not None else 90.0)
     touching = near <= TRACK_TOUCH_DEG and between <= TRACK_TOUCH_ANGLE_DEG
     if same_frame:
-        return 'same frame' if j_vetoed and touching else None
+        if not j_vetoed:
+            return None
+        if touching:
+            return 'same frame'
+        return 'same frame, follows on' if _follows_on(ends_i, normal_i, ends_j, normal_j, near, between) else None
     if touching:
         return 'touching'
     if _off_circle(normal_i, ends_j) <= TRACK_PERP_DEG and near <= TRACK_NEAR_DEG:
         return 'on track'
-    if not j_vetoed or normal_j is None or near > TRACK_FOLLOW_NEAR_DEG or between > TRACK_FOLLOW_ANGLE_DEG:
+    if not j_vetoed:
         return None
+    return 'follows on' if _follows_on(ends_i, normal_i, ends_j, normal_j, near, between) else None
+
+
+def _follows_on(ends_i, normal_i, ends_j, normal_j, near, between):
+    """Does streak i carry on along streak j's path (heading the same way)?"""
+    if normal_j is None or near > TRACK_FOLLOW_NEAR_DEG or between > TRACK_FOLLOW_ANGLE_DEG:
+        return False
     span_i = math.degrees(float(angle_between(*ends_i)))
     span_j = math.degrees(float(angle_between(*ends_j)))
     longer, points = (normal_j, ends_i) if span_j >= span_i else (normal_i, ends_j)
-    return 'follows on' if _off_circle(longer, points) <= TRACK_FOLLOW_PERP_DEG else None
+    return _off_circle(longer, points) <= TRACK_FOLLOW_PERP_DEG
 
 
 def analyse(ctx, row, prev_row, next_row, use_sats=True, frame=None):
@@ -634,7 +652,10 @@ def cmd_run(args):
     n = recheck(ctx, db)
     if n:
         logger.info('rechecked %d frames scored under older rules', n)
-    if new or n:
+    relinked = relink(ctx, db)
+    if relinked:
+        logger.info('relinked under track rules %d: %d more on a track', TRACK_RULES, relinked)
+    if new or n or relinked:
         logger.info('published %d meteors', publish(ctx, db, HOME))
 
 
@@ -743,6 +764,22 @@ def recheck(ctx, db, limit=RECHECK_FRAMES):
         n += 1
     for night in sorted(redone):
         link_tracks(db, night, ctx.lens)
+    return n
+
+
+def relink(ctx, db):
+    """Once per TRACK_RULES (kept in the database's user_version), redo the
+    track links of the last PUBLISH_NIGHTS nights. -> detections newly linked."""
+    if db.execute('pragma user_version').fetchone()[0] >= TRACK_RULES:
+        return 0
+    nights = [r[0] for r in db.execute('select distinct night from processed order by night desc limit ?',
+                                       (PUBLISH_NIGHTS,))]
+    if ctx.lens is None:
+        # no frame loaded this run: the mask is the frames' size
+        ctx.mask(cv2.imread(ctx.cfg['DETECT_MASK'], cv2.IMREAD_GRAYSCALE).shape)
+    n = sum(link_tracks(db, night, ctx.lens) for night in nights)
+    db.execute(f'pragma user_version = {int(TRACK_RULES)}')
+    db.commit()
     return n
 
 
