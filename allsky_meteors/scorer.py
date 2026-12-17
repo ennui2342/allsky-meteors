@@ -128,6 +128,12 @@ RECHECK_FRAMES = 60
 # the first pass passed, rechecked on 12-13 as TANDEM-X 0.69 deg off), and
 # the first pass had that night's orbits
 RECHECK_SATS_DAYS = 3
+# frames can reach a SyncAPI receiver late and out of order (an outage, then
+# upload_sync.py re-sends them newest first): `run` re-scores frames of the last
+# LATE_NIGHTS nights that got a neighbour after they were scored (late), at
+# most LATE_FRAMES a pass
+LATE_NIGHTS = 8
+LATE_FRAMES = 400
 EVEN_TAPER = 0.5             # meteor class needs this much fade...
 EVEN_FLAT_CV = 0.25          # ...or this much brightness variation
 METEOR_CONF = 65
@@ -162,6 +168,8 @@ def open_db():
             shower text, features text, crop text, marked text, published integer default 0,
             label text);
         create index if not exists det_night on detections(night);
+        create table if not exists scored_with (
+            image_id integer primary key, neighbours text);
     ''')
     return con
 
@@ -212,13 +220,15 @@ class Context:
         val = None if img is None else (img, detect.gray(img))
         self._cache[row['id']] = val
         if len(self._cache) > 4:
-            self._cache.pop(min(self._cache))
+            self._cache.pop(next(iter(self._cache)))    # oldest loaded
         return val
 
 
-def frame_rows(where, args=()):
+def frame_rows(where, args=(), order='createDate, id'):
+    """Night frames in the order they were taken. Ids are in order of arrival,
+    which differs on a SyncAPI receiver when frames are re-sent."""
     return db.query('select id, filename, createDate, exposure, gain, moonmode, detections, dayDate, camera_id '
-                    f'from image where night = 1 and {where} order by id', args)
+                    f'from image where night = 1 and {where} order by {order}', args)
 
 
 def frame_end(row):
@@ -232,6 +242,29 @@ def adjacent(a, b):
     """Are rows a and b consecutive exposures (b after a)?"""
     gap = (frame_end(b) - frame_end(a)).total_seconds()
     return 0 < gap <= float(b['exposure']) + MAX_NEIGHBOUR_GAP_S
+
+
+def neighbours(rows, i):
+    """The exposures just before and after rows[i], None where there's a gap."""
+    prev_row = rows[i - 1] if i > 0 and adjacent(rows[i - 1], rows[i]) else None
+    next_row = rows[i + 1] if i + 1 < len(rows) and adjacent(rows[i], rows[i + 1]) else None
+    return prev_row, next_row
+
+
+def with_neighbours(image_id):
+    """(row, previous, next) of one night frame, or None."""
+    rows = frame_rows('id = ?', (image_id,))
+    if not rows:
+        return None
+    t = datetime.fromisoformat(rows[0]['createDate'])
+    rows = frame_rows('createDate between ? and ?', tuple(
+        (t + timedelta(minutes=m)).isoformat(' ') for m in (-3, 3)))
+    i = [r['id'] for r in rows].index(image_id)
+    return (rows[i], *neighbours(rows, i))
+
+
+def ids(rows):
+    return {r['id'] for r in rows if r is not None}
 
 
 # --------------------------------------------------------------------------- analysis
@@ -587,7 +620,7 @@ def save_images(ctx, row, det, night_dir, n):
     return str(crop), str(mk)
 
 
-def record(ctx, db, row, status, dets, ms):
+def record(ctx, db, row, status, dets, ms, nbrs):
     night = row['dayDate']
     db.execute('delete from detections where image_id = ?', (row['id'],))
     night_dir = HOME / night
@@ -605,26 +638,32 @@ def record(ctx, db, row, status, dets, ms):
                     json.dumps(f), crop, marked))
     db.execute('insert or replace into processed values (?,?,?,?,?,?)',
                (row['id'], night, frame_end(row).isoformat(), status, len(dets), ms))
+    record_neighbours(db, row, nbrs)
 
 
-def process(ctx, db, rows, verbose=False):
-    """Process every row; neighbours come from the same list."""
+def record_neighbours(db, row, nbrs):
+    db.execute('insert or replace into scored_with values (?,?)', (row['id'], json.dumps(sorted(ids(nbrs)))))
+
+
+def process(ctx, db, rows, start=0, stop=None, verbose=False):
+    """Process rows[start:stop]; neighbours come from all of rows."""
     counts = {}
-    for i, row in enumerate(rows):
-        prev_row = rows[i - 1] if i > 0 and adjacent(rows[i - 1], row) else None
-        next_row = rows[i + 1] if i + 1 < len(rows) and adjacent(row, rows[i + 1]) else None
+    for i in range(start, len(rows) if stop is None else stop):
+        row, nbrs = rows[i], neighbours(rows, i)
         t0 = time.monotonic()
-        status, dets = analyse(ctx, row, prev_row, next_row)
-        ms = int((time.monotonic() - t0) * 1000)
-        record(ctx, db, row, status, dets, ms)
-        for d in dets:
-            counts[d['cls']] = counts.get(d['cls'], 0) + 1
-            if verbose or d['cls'] in ('meteor', 'possible'):
-                logger.info('%s %s conf %d spectacle %d %s %s', row['createDate'][:19], d['cls'], d['conf'],
-                            d['spectacle'], d['reason'], json.dumps(d['features']))
+        status, dets = analyse(ctx, row, *nbrs)
+        record(ctx, db, row, status, dets, int((time.monotonic() - t0) * 1000), nbrs)
+        tally(counts, row, dets, verbose)
         db.commit()     # per frame, so the write lock is never held for long
-    db.commit()
     return counts
+
+
+def tally(counts, row, dets, verbose=False):
+    for d in dets:
+        counts[d['cls']] = counts.get(d['cls'], 0) + 1
+        if verbose or d['cls'] in ('meteor', 'possible'):
+            logger.info('%s %s conf %d spectacle %d %s %s', row['createDate'][:19], d['cls'], d['conf'],
+                        d['spectacle'], d['reason'], json.dumps(d['features']))
 
 
 # --------------------------------------------------------------------------- commands
@@ -638,49 +677,69 @@ def cmd_run(args):
     if last:
         # the last processed frame comes along as the first one's previous
         # neighbour
-        rows = frame_rows('id >= ?', (last,))
+        rows = frame_rows('id >= ?', (last,), order='id')
         start = 1 if rows and rows[0]['id'] == last else 0
     else:
-        rows = frame_rows('1')[-args.limit:]  # first run: don't trawl the archive
+        rows = frame_rows('1 = 1', order='id')[-args.limit:]  # first run: don't trawl the archive
         start = 0
     # the newest frame is held back until its successor exists
     if len(rows) - 1 <= start:
         logger.info('run: no new frames')
         new = False
     else:
-        counts = _process_window(ctx, db, rows, start, args.verbose)
+        counts = process(ctx, db, rows, start, len(rows) - 1, args.verbose)
         for night in sorted({r['dayDate'] for r in rows[start:-1]}):
             link_tracks(db, night, ctx.lens)
         logger.info('run: %d frames, %s', len(rows) - 1 - start, counts)
         new = True
+    n_late, counts = late(ctx, db)
+    if n_late:
+        logger.info('re-scored %d frames whose neighbours arrived late, %s', n_late, counts)
     n = recheck(ctx, db)
     if n:
         logger.info('rechecked %d frames scored under older rules', n)
     relinked = relink(ctx, db)
     if relinked:
         logger.info('relinked under track rules %d: %d more on a track', TRACK_RULES, relinked)
-    if new or n or relinked:
+    if new or n_late or n or relinked:
         logger.info('published %d meteors', publish(ctx, db, HOME))
 
 
-def _process_window(ctx, db, rows, start, verbose):
-    """Process rows[start:-1], using rows[start-1] and rows[-1] as context."""
-    counts = {}
-    for i in range(start, len(rows) - 1):
-        row = rows[i]
-        prev_row = rows[i - 1] if i > 0 and adjacent(rows[i - 1], row) else None
-        next_row = rows[i + 1] if adjacent(row, rows[i + 1]) else None
+def late(ctx, db, limit=LATE_FRAMES):
+    """Re-score frames that got a neighbour after they were scored, and redo
+    those nights' track links. Frames scored before neighbours were recorded
+    had the ones next to them by id. -> (frames re-scored, counts)."""
+    newest = db.execute('select max(night) from processed').fetchone()[0]
+    if not newest:
+        return 0, {}
+    since = (datetime.fromisoformat(newest) - timedelta(days=LATE_NIGHTS - 1)).date().isoformat()
+    scored = dict(db.execute('select p.image_id, s.neighbours from processed p left join scored_with s'
+                             ' on s.image_id = p.image_id where p.night >= ?', (since,)))
+    rows = frame_rows('dayDate >= ?', (since,))
+    arrival = sorted(rows, key=lambda r: r['id'])
+    first = {r['id']: ids(neighbours(arrival, i)) for i, r in enumerate(arrival)}
+    todo = []
+    for i, row in enumerate(rows):
+        if row['id'] in scored:
+            had = scored[row['id']]
+            nbrs = neighbours(rows, i)
+            if ids(nbrs) - (first[row['id']] if had is None else set(json.loads(had))):
+                todo.append((row, nbrs))
+    redone, counts = set(), {}
+    todo = todo[-limit:]
+    for row, nbrs in todo:
         t0 = time.monotonic()
-        status, dets = analyse(ctx, row, prev_row, next_row)
-        record(ctx, db, row, status, dets, int((time.monotonic() - t0) * 1000))
-        for d in dets:
-            counts[d['cls']] = counts.get(d['cls'], 0) + 1
-            if verbose or d['cls'] in ('meteor', 'possible'):
-                logger.info('%s %s conf %d spectacle %d %s %s', row['createDate'][:19], d['cls'], d['conf'],
-                            d['spectacle'], d['reason'], json.dumps(d['features']))
-        db.commit()     # per frame, so the write lock is never held for long
-    db.commit()
-    return counts
+        status, dets = analyse(ctx, row, *nbrs)
+        if status in ('missing file', 'no neighbours'):
+            record_neighbours(db, row, nbrs)    # files gone: keep the first result
+        else:
+            record(ctx, db, row, status, dets, int((time.monotonic() - t0) * 1000), nbrs)
+            redone.add(row['dayDate'])
+            tally(counts, row, dets)
+        db.commit()
+    for night in sorted(redone):
+        link_tracks(db, night, ctx.lens)
+    return len(todo), counts
 
 
 def cmd_night(args):
@@ -703,16 +762,10 @@ def cmd_night(args):
 
 def cmd_frame(args):
     ctx = Context()
-    rows = frame_rows('id between ? and ?', (args.image_id - 1, args.image_id + 1))
-    by = {r['id']: r for r in rows}
-    row = by.get(args.image_id)
-    if row is None:
+    found = with_neighbours(args.image_id)
+    if found is None:
         raise SystemExit('no such night frame')
-    prev_row = by.get(args.image_id - 1)
-    next_row = by.get(args.image_id + 1)
-    prev_row = prev_row if prev_row and adjacent(prev_row, row) else None
-    next_row = next_row if next_row and adjacent(row, next_row) else None
-    status, dets = analyse(ctx, row, prev_row, next_row)
+    status, dets = analyse(ctx, *found)
     print(status)
     for d in dets:
         print(d['cls'], d['conf'], d['spectacle'], d['reason'], [round(float(v)) for v in (*d['p1'], *d['p2'])])
@@ -731,7 +784,7 @@ def recheck(ctx, db, limit=RECHECK_FRAMES):
     if not nights:
         return 0
     marks = ','.join('?' * len(nights))
-    ids = [r[0] for r in db.execute(
+    image_ids = [r[0] for r in db.execute(
         # and streaks the noise veto removed (RULES 2 relaxed it) or that a
         # recheck classed satellite with stale orbits (RULES 3)
         f"select distinct image_id from detections where (cls in ('meteor', 'possible') "
@@ -740,17 +793,14 @@ def recheck(ctx, db, limit=RECHECK_FRAMES):
         "and coalesce(json_extract(features, '$.rules'), 0) < ? order by image_id desc limit ?",
         (*nights, RULES, limit))]
     redone, n = set(), 0
-    for image_id in ids:
-        by = {r['id']: r for r in frame_rows('id between ? and ?', (image_id - 1, image_id + 1))}
-        row = by.get(image_id)
-        if row is None:
+    for image_id in image_ids:
+        found = with_neighbours(image_id)
+        if found is None:
             continue
-        prev_row, next_row = by.get(image_id - 1), by.get(image_id + 1)
-        prev_row = prev_row if prev_row and adjacent(prev_row, row) else None
-        next_row = next_row if next_row and adjacent(row, next_row) else None
+        row, *nbrs = found
         t0 = time.monotonic()
         recent = datetime.now(timezone.utc) - frame_end(row) < timedelta(days=RECHECK_SATS_DAYS)
-        status, dets = analyse(ctx, row, prev_row, next_row, use_sats=recent)
+        status, dets = analyse(ctx, row, *nbrs, use_sats=recent)
         if status != 'ok':
             continue
         if not recent:
@@ -762,7 +812,7 @@ def recheck(ctx, db, limit=RECHECK_FRAMES):
                 for x1, y1, x2, y2, reason in sats:
                     if d['cls'] != 'satellite' and _matches(d, (x1, y1), (x2, y2)):
                         d.update(cls='satellite', reason=reason, conf=0)
-        record(ctx, db, row, status, dets, int((time.monotonic() - t0) * 1000))
+        record(ctx, db, row, status, dets, int((time.monotonic() - t0) * 1000), nbrs)
         db.commit()
         redone.add(row['dayDate'])
         n += 1
@@ -822,15 +872,11 @@ def cmd_report(args):
 
 def new_light_for(ctx, row):
     """The new-light difference image for a stored frame (as in analyse)."""
-    rows = frame_rows('id between ? and ?', (row['id'] - 1, row['id'] + 1))
-    by = {r['id']: r for r in rows}
     refs = []
-    for nid, before in ((row['id'] - 1, True), (row['id'] + 1, False)):
-        r = by.get(nid)
-        if r and (adjacent(r, row) if before else adjacent(row, r)):
-            v = ctx.load(r)
-            if v is not None:
-                refs.append(v[1])
+    for r in with_neighbours(row['id'])[1:]:
+        v = None if r is None else ctx.load(r)
+        if v is not None:
+            refs.append(v[1])
     cur = ctx.load(row)
     if cur is None or not refs:
         return None

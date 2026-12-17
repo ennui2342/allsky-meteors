@@ -52,6 +52,12 @@ A change to the track-linking rules alone bumps `TRACK_RULES` instead: the next
 database's `user_version`). Nothing is re-analysed, so it is safe after the
 camera or its mask has moved.
 
+Frames that reach a SyncAPI receiver late (an outage, then indi-allsky's
+`upload_sync.py`, which sends the newest first) need nothing done by hand.
+Neighbours are found by the time a frame was taken, not by id, and each `run`
+re-scores frames of the last 8 nights that got a neighbour after they were
+scored, up to 400 a pass.
+
 ## Commands
 
 ```

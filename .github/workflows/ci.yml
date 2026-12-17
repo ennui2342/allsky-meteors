@@ -27,3 +27,5 @@ jobs:
           "
       - name: CLI starts
         run: docker run --rm allsky-meteors-test --help
+      - name: Tests
+        run: docker run --rm -v "$PWD/tests:/app/tests:ro" --entrypoint python allsky-meteors-test -m unittest discover -s tests -v
