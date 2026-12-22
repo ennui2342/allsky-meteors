@@ -25,7 +25,9 @@ For each night frame, with the frames before and after it:
    - **wet:** raindrops on the dome. Drops shift between frames and leave
      drop-shaped dark patches in the new light, and glints in them look like
      short meteors; the streak is vetoed when enough of the sky within about
-     25 deg of it went dark that way (drifting moonlit cloud does it too);
+     25 deg of it went dark that way (drifting moonlit cloud does it too), or when it isn't
+     brighter than the sky beside it in its own frame (a drop's dark patch
+     that went away for one frame);
 4. **Score:** what's left is scored 0-100 on taper, thinness, SNR and a
    shower radiant, with penalties for strobe ripple, side glow, breaks, width,
    Moon glare and the mask edge. The classes are `meteor` (>= 65), `possible`

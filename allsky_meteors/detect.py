@@ -194,6 +194,18 @@ def profile(d, p1, p2, half_width=3):
     return vals.max(axis=0), vals
 
 
+def own_light(g, d, p1, p2):
+    """How much of the streak's new light is a brighter line in the frame
+    itself: its contrast with the sky 7-9 px either side in the frame, over
+    the same in the new light. About 1 for real light. About 0 when nothing
+    lit up: a raindrop's dark patch, there in both neighbours, went away."""
+    def contrast(img):
+        _, v = profile(img, p1, p2, half_width=9)
+        return float((v[8:11].mean(axis=0) - (v[:3].mean(axis=0) + v[-3:].mean(axis=0)) / 2).mean())
+    new = contrast(d)
+    return contrast(g) / new if new > 0 else 0.0
+
+
 def _runs(mask1d):
     m = numpy.concatenate([[0], mask1d.astype(numpy.int8), [0]])
     return int((numpy.diff(m) == 1).sum())

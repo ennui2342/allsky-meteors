@@ -118,9 +118,16 @@ TRACK_RULES = 1
 # 3 of 200 meteors vetoed, all beside the Moon.
 WET_RADIUS_PX = 150          # ~25 deg
 WET_DARK_MIN = 3.0
+# wet dome, one drop: a drop's dark patch in both neighbours that goes away for
+# one frame is "new light" with nothing lit in the frame itself (2026-12-19
+# 20:46:23, published as an Ursid). detect.own_light, 2026-12-22: six real
+# trails scored meteor 0.98-1.05, the two drops -0.04 and -1.43.
+OWN_LIGHT_MIN = 0.5
 # bump when a rule change should reach nights already scored: `run` re-analyses
 # the meteors and possibles of the last PUBLISH_NIGHTS nights scored under
 # older rules (recheck), at most RECHECK_FRAMES frames a pass
+# (not for the own_light veto, 2026-12-22: nights before the camera was turned
+# on 12-16 can't be re-analysed with today's lens and mask)
 RULES = 3
 RECHECK_FRAMES = 60
 # ...without the satellite veto for frames older than this: today's orbits run
@@ -545,6 +552,7 @@ def analyse(ctx, row, prev_row, next_row, use_sats=True, frame=None):
         f['indi_detections'] = row['detections']
         f['sigma'] = round(sigma, 2)
         f['dark_near'] = round(detect.dark_near(dark, mask, s['p1'], s['p2'], WET_RADIUS_PX), 1)
+        f['own_light'] = round(detect.own_light(g, d, s['p1'], s['p2']), 2)
         f['rules'] = RULES
         f['sun_alt_deg'] = sun_alt
         f['edge_px'] = edge_px(ctx, s)
@@ -568,6 +576,8 @@ def analyse(ctx, row, prev_row, next_row, use_sats=True, frame=None):
             cls, reason = shape_veto(f)
         if not cls and f['dark_near'] >= WET_DARK_MIN:
             cls, reason = 'wet', f'raindrops on the dome or drifting cloud ({f["dark_near"]} per mille went dark nearby)'
+        if not cls and f['own_light'] < OWN_LIGHT_MIN:
+            cls, reason = 'wet', f'a dark patch that went away, not a light ({f["own_light"]})'
         conf, spect = score(f)
         if cls:
             conf = 0
