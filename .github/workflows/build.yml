@@ -1,26 +1,28 @@
 name: Build and push image
 
-# Weekly patch rebuild (k8s SECURITY.md "Who updates what", SCHEDULE.md):
-# Wednesdays 11:00 UTC (11:00 GMT / 12:00 BST, inside the weekday 10:00-15:00
-# UK deploy window, the day after Dependabot's Tuesday run) the same code is
-# rebuilt without the layer cache, so the Dockerfile's apt-get upgrade pulls
-# current Debian security fixes. GitHub disables schedules after 60 days without
-# commits; the cluster CVE scan would then show the image going stale.
 on:
   push:
     branches: [main]
-  schedule:
-    - cron: "0 11 * * 3"
   # The Dependabot merge sweep (dependabot.yml) starts this after merging, since a
   # merge by GITHUB_TOKEN triggers no workflows.
+  # `patch_rebuild` is the weekly patch rebuild (k8s SECURITY.md "Who updates what",
+  # SCHEDULE.md): the same code, no layer cache, so the image picks up current OS
+  # security fixes. The Mac's github-schedule pipeline (ennui2342/agents) starts it on
+  # Wednesdays at 12:35 UK. It isn't a `schedule:` here because GitHub ran those
+  # hours late, which could deploy at night (k8s tm 86ee76bc).
   workflow_dispatch:
+    inputs:
+      patch_rebuild:
+        description: "Weekly patch rebuild: same code, no layer cache"
+        type: boolean
+        default: false
 
 env:
   IMAGE: ghcr.io/ennui2342/allsky-meteors
 
 jobs:
   # The same smoke test as ci.yml, so nothing is pushed if the image doesn't
-  # build or a module no longer imports (most likely on the scheduled rebuild).
+  # build or a module no longer imports (most likely on the weekly rebuild).
   test:
     runs-on: ubuntu-latest
     steps:
@@ -80,9 +82,9 @@ jobs:
             ${{ env.IMAGE }}:${{ steps.tag.outputs.tag }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
-          # The weekly scheduled build ignores the cache (so apt-get upgrade
+          # The weekly patch rebuild ignores the cache (so apt-get upgrade
           # really runs) but still refreshes it.
-          no-cache: ${{ github.event_name == 'schedule' }}
+          no-cache: ${{ inputs.patch_rebuild == true }}
 
   # Deploy notification: see the "CI deploy notifications" standard in the
   # global Claude Code instructions.
@@ -102,7 +104,7 @@ jobs:
           SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
           TAG: ${{ needs.build.outputs.tag }}
           BRANCH: ${{ github.ref_name }}
-          EVENT: ${{ github.event_name }}
+          EVENT: ${{ inputs.patch_rebuild && 'patch-rebuild' || github.event_name }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           FAILED: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
         run: |
@@ -116,7 +118,7 @@ jobs:
           # 'Deploy-Note:' (global Claude Code instructions). Best effort: if the
           # lookups fail, the notice is sent without it.
           ABOUT=""
-          if [ "$EVENT" = "schedule" ]; then
+          if [ "$EVENT" = "patch-rebuild" ]; then
             ABOUT=$(printf '🔁 Weekly patch rebuild: same code, current Debian security fixes\n📝 The meteor scorer is rebuilt every Wednesday with current security fixes')
           elif [ -n "$GH_TOKEN" ] && [ -n "$SHA" ]; then
             MSG=$(gh api "repos/$REPO/commits/$SHA" --jq .commit.message 2>/dev/null || true)
@@ -136,7 +138,7 @@ jobs:
             ABOUT="$WHO: $HEADLINE"
             if [ -n "$NOTE" ]; then ABOUT=$(printf '%s\n📝 %s' "$ABOUT" "$NOTE"); fi
           fi
-          if [ "$EVENT" = "schedule" ]; then WHAT="Weekly patch rebuild"; else WHAT="Push to \`$BRANCH\`"; fi
+          if [ "$EVENT" = "patch-rebuild" ]; then WHAT="Weekly patch rebuild"; else WHAT="Push to \`$BRANCH\`"; fi
           if [ "$FAILED" = "true" ]; then
             payload=$(jq -n --arg url "$RUN_URL" --arg what "$WHAT" \
               '{embeds:[{title:"❌ allsky-meteors build failed",description:("\($what) failed — no deployment. [View logs](\($url))"),color:15158332,footer:{text:"github.com/ennui2342/allsky-meteors"}}]}')

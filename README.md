@@ -77,7 +77,7 @@ python -m allsky_meteors.scorer inject NIGHT [--n 240] [--synthetic] [--verbose]
 **On a SyncAPI receiver (container, the usual way).** The image
 `ghcr.io/ennui2342/allsky-meteors:<version>` runs one `run` pass and exits;
 schedule it every 10 minutes, one at a time. CI builds a new `1.YYYYMMDD.RUN`
-tag on every push to `main`, and every Wednesday 11:00 UTC rebuilds the same
+tag on every push to `main`, and every Wednesday at 12:35 UK time rebuilds the same
 code without the layer cache to pick up current Debian security fixes. It reads:
 
 | | |
