@@ -17,8 +17,9 @@ For each night frame, with the frames before and after it:
      with a streak in another frame within 40 s, or touches the end of a
      vetoed streak in its own frame, or follows on from one along its path,
      in another frame or its own (satellites, aircraft);
-   - **aircraft:** strobe beads, ripple, red/green lights, dashes, or a
-     parallel companion streak;
+   - **aircraft:** strobe beads, ripple, red/green lights, dashes, a
+     parallel companion streak, or a row of separate flashes carrying on
+     beyond the streak's ends;
    - **cloud:** the sky changing around the streak, or all over unless the
      streak is a long, thin, clean line (cloud dims a meteor but doesn't
      distort it), or glow beside it;

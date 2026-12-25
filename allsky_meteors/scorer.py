@@ -62,6 +62,12 @@ COLOUR_FLIPS_MIN = 5
 RIPPLE_REL_MIN = 0.25        # aircraft: strobe beads (profile swing / level)...
 RIPPLE_MIN = 1.5             # ...and in noise units, so faint noisy trails don't count
 RIPPLE_BEADS_MIN = 3         # ...and repeated peaks: one flare on a short meteor isn't a strobe
+# aircraft: separate flashes carrying on beyond the streak's ends in its own
+# frame (detect.flash_train), both ends together. The rules above see only the
+# streak: 2026-12-22 17:49:23, a 25 deg row of some 15 flashes, was published
+# from a 4 deg piece with two of them.
+FLASHES_MIN = 4
+FLASH_EXT_DEG = 15.0         # how far beyond each end to look
 SIDE_RATIO_MAX = 0.5         # cloud: glow beside the line this bright relative to it
 LOCAL_ACTIVITY_MAX = 0.1     # cloud: share of the sky around the streak that changed
                              # (2026-11-21 moonlit wisps 0.16-0.91; meteor 0.005)
@@ -411,6 +417,9 @@ def shape_veto(f):
         return 'cloud', f'sky changing all over (noise {f["sigma"]})'
     if f['side_ratio'] >= SIDE_RATIO_MAX:
         return 'cloud', f'glow beside the line ({f["side_ratio"]})'
+    # after the cloud rules: blobs of moonlit cloud can line up like flashes
+    if f.get('flashes_beyond', 0) >= FLASHES_MIN:
+        return 'aircraft', f'flashes carry on beyond its ends ({f["flashes_beyond"]})'
     if f['dashed'] >= 0.4 and f['runs'] >= 4:
         return 'aircraft', f'dashed trail (periodicity {f["dashed"]})'
     return None, None
@@ -553,6 +562,8 @@ def analyse(ctx, row, prev_row, next_row, use_sats=True, frame=None):
         f['sigma'] = round(sigma, 2)
         f['dark_near'] = round(detect.dark_near(dark, mask, s['p1'], s['p2'], WET_RADIUS_PX), 1)
         f['own_light'] = round(detect.own_light(g, d, s['p1'], s['p2']), 2)
+        f['flashes_beyond'] = sum(
+            detect.flash_train(d, sigma, p) for p in extension_points(ctx, s, mask, FLASH_EXT_DEG).values())
         f['rules'] = RULES
         f['sun_alt_deg'] = sun_alt
         f['edge_px'] = edge_px(ctx, s)
