@@ -394,3 +394,39 @@ def extension_signal(d, sigma, points, kernel=7, nearest=30, control_px=14):
     side = numpy.stack([-step[:, 1], step[:, 0]], axis=1) * control_px
     control = max(lit(points + side), lit(points - side))
     return lit(points) - control, len(points)
+
+
+FLASH_SNR = 4.0             # a flash peaks this far above the noise...
+FLASH_PROMINENCE = 0.4      # ...and stands clear of the gaps by this much of its peak
+FLASH_GAP_MAX_PX = 30.0     # flashes further apart than this aren't one train
+
+
+def flash_train(d, sigma, points, control_px=14):
+    """Separate flashes in the new light `d` carrying on from a streak's end
+    along `points` (N x 2 px, ordered outward from the end): the count until a
+    gap longer than FLASH_GAP_MAX_PX, minus the count on the busier of two
+    parallel control paths (star residue, cloud). A strobing aircraft often
+    shows as a row of round dots, which fragments() drops as star residue, so
+    only a piece of the trail becomes a streak; a meteor has nothing beyond
+    its ends."""
+    from scipy.signal import find_peaks
+    if len(points) < 10:
+        return 0
+    step = numpy.gradient(points, axis=0)
+    step /= numpy.linalg.norm(step, axis=1, keepdims=True) + 1e-9
+    side = numpy.stack([-step[:, 1], step[:, 0]], axis=1)
+    along = numpy.concatenate([[0.0], numpy.cumsum(numpy.linalg.norm(numpy.diff(points, axis=0), axis=1))])
+    at = numpy.arange(0.0, along[-1], 1.0)      # every px, whatever the points' spacing
+
+    def count(offset):
+        # brightest within 2 px of the path, which the fit places only roughly
+        snr = numpy.max([_sample(d, *(points + side * (offset + o)).T[:, None, :])[0]
+                         for o in range(-2, 3)], axis=0) / sigma
+        snr = numpy.concatenate([[0.0], numpy.interp(at, along, snr), [0.0]])
+        peaks, info = find_peaks(snr, height=FLASH_SNR, prominence=FLASH_SNR / 2, distance=4)
+        peaks = peaks[info['prominences'] >= FLASH_PROMINENCE * snr[peaks]]
+        gaps = numpy.diff(numpy.concatenate([[0], peaks]))
+        far = numpy.flatnonzero(gaps > FLASH_GAP_MAX_PX)
+        return int(far[0]) if len(far) else len(peaks)
+
+    return max(count(0.0) - max(count(control_px), count(-control_px)), 0)
